@@ -14,4 +14,3 @@ uuid = { workspace = true }
 bitflags = { workspace = true }
 thiserror = { workspace = true }
 chrono = { workspace = true }
-hex = { workspace = true }

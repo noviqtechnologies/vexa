@@ -792,7 +792,7 @@ impl ReachabilityEngine {
                 return false;
             }
             let sl = s.to_lowercase();
-            if sl == pkg_lower
+            !(sl == pkg_lower
                 || sl == pkg_ident
                 || sl == pkg_short
                 || sl.starts_with("cve_")
@@ -831,11 +831,7 @@ impl ReachabilityEngine {
                         | "json"
                         | "yaml"
                         | "html"
-                )
-            {
-                return false;
-            }
-            true
+                ))
         };
 
         let mut push_sym = |cand: &str| {
