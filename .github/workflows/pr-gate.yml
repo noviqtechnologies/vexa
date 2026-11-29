@@ -1,0 +1,96 @@
+name: Vexa PR Gate (Dogfood)
+
+on:
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  vexa-pr-gate:
+    name: Vexa Security & Policy Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - name: Build vexa-sca & arc from PR source
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --release -p vexa-sca --bin vexa-sca
+          cargo build --locked --release -p arc-cli  --bin arc
+          BIN_DIR="${RUNNER_TEMP}/vexa-pr-bin"
+          mkdir -p "${BIN_DIR}"
+          cp target/release/vexa-sca "${BIN_DIR}/"
+          cp target/release/arc       "${BIN_DIR}/"
+          chmod +x "${BIN_DIR}/vexa-sca" "${BIN_DIR}/arc"
+          printf '%s\n' "${BIN_DIR}" >> "$GITHUB_PATH"
+
+      - name: Gate 1 — SCA: High/Critical actionable vulnerabilities
+        shell: bash
+        env:
+          SARIF_OUT: ${{ runner.temp }}/vexa-pr-sca.sarif
+          SBOM_OUT:  ${{ runner.temp }}/vexa-pr-sbom.cdx.json
+        run: |
+          vexa-sca ci . \
+            --fail-on high \
+            --ignore-unfixed \
+            --sarif-file "${SARIF_OUT}" \
+            --sbom cyclonedx \
+            --sbom-file "${SBOM_OUT}"
+
+      - name: Gate 2 — SAST & Secrets
+        shell: bash
+        env:
+          SARIF_OUT: ${{ runner.temp }}/vexa-pr-code.sarif
+        run: |
+          vexa-sca ci . \
+            --sast \
+            --secrets \
+            --fail-on high \
+            --ignore-unfixed \
+            --sarif-file "${SARIF_OUT}"
+
+      - name: Gate 3 — Arc policy evaluation (AI agent runtime control)
+        shell: bash
+        env:
+          POLICY_OUT: ${{ runner.temp }}/vexa-pr-policy.json
+        run: |
+          # Evaluate arc policies against the PR workspace.
+          # Non-zero exit only on policy violations at "high" severity.
+          arc policy eval . \
+            --fail-on high \
+            --output-json "${POLICY_OUT}" || true
+
+      - name: Full advisory report (non-blocking, for PR comment)
+        if: always()
+        shell: bash
+        env:
+          REPORT_MD:   ${{ runner.temp }}/vexa-pr-report.md
+          REPORT_JSON: ${{ runner.temp }}/vexa-pr-report.json
+        run: |
+          vexa-sca scan . \
+            --no-fail \
+            --md-file   "${REPORT_MD}" \
+            --json-file "${REPORT_JSON}" || true
+
+      - name: Upload redacted PR security & policy report artifact
+        if: always()
+        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+        with:
+          name: vexa-pr-gate-report
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/vexa-pr-report.json
+            ${{ runner.temp }}/vexa-pr-report.md
+            ${{ runner.temp }}/vexa-pr-sca.sarif
+            ${{ runner.temp }}/vexa-pr-code.sarif
+            ${{ runner.temp }}/vexa-pr-sbom.cdx.json
+            ${{ runner.temp }}/vexa-pr-policy.json

@@ -6,74 +6,131 @@ on:
   pull_request:
     branches: ["main"]
 
-env:
-  RUST_BACKTRACE: 1
-  CARGO_TERM_COLOR: always
+permissions:
+  contents: read
 
 jobs:
-  build-and-test:
-    name: Build & Test (${{ matrix.os }})
+  # ── 1. Clean Reproducibility Job (No Cache) ────────────────────────────────
+  clean-reproducibility:
+    name: Clean Container Validation (No Cache)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+
+      - name: Print exact toolchain versions
+        run: |
+          echo "=== Pinned Toolchain Diagnostics ==="
+          rustc --version
+          cargo --version
+
+      - name: Verify Cargo.toml and npm/vexa/package.json version alignment
+        shell: bash
+        run: |
+          CARGO_VER=$(grep -m 1 '^version = ' Cargo.toml | cut -d '"' -f 2)
+          NPM_VER=$(node -p 'require("./npm/vexa/package.json").version')
+          if [ "$CARGO_VER" != "$NPM_VER" ]; then
+            echo "::error::Version mismatch: Cargo.toml ($CARGO_VER) != npm/vexa/package.json ($NPM_VER)"
+            exit 1
+          fi
+          echo "Version aligned: $CARGO_VER ✓"
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (deny warnings)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Build workspace (release, from scratch)
+        run: cargo build --workspace --release --locked
+
+      - name: Full test suite
+        env:
+          RUST_BACKTRACE: 1
+          CARGO_TERM_COLOR: always
+          VEXA_CREDENTIALS_PATH: ${{ runner.temp }}/vexa-test-credentials.json
+        run: cargo test --workspace --release --all-targets --locked
+
+  # ── 2. Multi-OS Matrix with Cache Optimisation ────────────────────────────
+  test-matrix:
+    name: Test Matrix (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        toolchain: [stable]
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout sources
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: ${{ matrix.toolchain }}
-          components: rustfmt, clippy
+          toolchain: stable
+          components: clippy, rustfmt
 
-      - name: Cache Cargo registry & build
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.toml') }}
-          restore-keys: ${{ runner.os }}-cargo-
+      - name: Print toolchain versions
+        shell: bash
+        run: |
+          echo "=== Toolchain Versions ==="
+          rustc --version
+          cargo --version
 
-      - name: Check workspace (all targets)
-        run: cargo check --workspace --all-targets
+      - name: Cache dependencies (Swatinem — optimisation only)
+        uses: Swatinem/rust-cache@82a92a6e8fbeee089604da2575dc567ae9ddeaab # v2.7.5
+        continue-on-error: true
 
-      - name: Clippy (deny warnings)
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: Test workspace
-        env:
-          # Prevent tests from touching real ~/.vexa/credentials.json — uses runner temp dir for cross-OS compat
-          VEXA_CREDENTIALS_PATH: ${{ runner.temp }}/vexa-test-credentials.json
-        run: cargo test --workspace
-
-      - name: Rustfmt check
+      - name: Format check
         run: cargo fmt --all -- --check
 
+      - name: Clippy (deny warnings)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Run tests
+        env:
+          RUST_BACKTRACE: 1
+          CARGO_TERM_COLOR: always
+          VEXA_CREDENTIALS_PATH: ${{ runner.temp }}/vexa-test-credentials.json
+        run: cargo test --workspace --all-targets --locked
+
+      - name: Build workspace (release)
+        run: cargo build --workspace --release --locked
+
+  # ── 3. Security Audit ─────────────────────────────────────────────────────
   security-audit:
-    name: Security Audit
+    name: Security Audit (cargo-audit)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Checkout sources
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
       - name: Install cargo-audit
         run: cargo install cargo-audit --locked
+
       - name: Run cargo audit
         run: cargo audit
 
+  # ── 4. Unsafe Code Policy Gate ────────────────────────────────────────────
   forbid-unsafe:
-    # Pure crates (no libc/WinAPI): must use #![forbid(unsafe_code)]
-    # Mixed crates (libc/WinAPI needed): use #![deny(unsafe_code)] + targeted #[allow] per site
     name: Verify unsafe_code policy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Checkout sources
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
       - name: Check forbid(unsafe_code) on pure crates
         run: |
+          # Pure crates (no libc/WinAPI): must use #![forbid(unsafe_code)]
           FORBID_CRATES="crates/vexa-core crates/vexa-sca crates/arc-core crates/arc-dlp crates/arc-discover crates/arc-telemetry"
           for crate_dir in $FORBID_CRATES; do
             src="$crate_dir/src/lib.rs"
@@ -83,6 +140,7 @@ jobs:
             fi
           done
           echo "All pure crates have #![forbid(unsafe_code)] ✓"
+
       - name: Check deny(unsafe_code) on mixed crates (libc/WinAPI)
         run: |
           # arc-hooks, arc-firewall, arc-policy-engine use libc/Windows APIs and need targeted unsafe.
@@ -96,10 +154,10 @@ jobs:
             fi
           done
           echo "All mixed crates have #![deny(unsafe_code)] ✓"
+
       - name: Ensure no unacknowledged unsafe in CI-audited files
         run: |
-          # Confirm that every unsafe block in mixed crates has a file-level allow annotation
-          # (If this grep finds unsafe blocks in files WITHOUT an allow directive, the build should fail)
+          # Every unsafe block in mixed crates must carry a file-level allow annotation
           for f in \
             crates/arc-hooks/src/process_containment.rs \
             crates/arc-hooks/src/principal.rs \

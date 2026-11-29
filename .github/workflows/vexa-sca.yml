@@ -1,0 +1,134 @@
+name: Vexa SCA Security Scan
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  schedule:
+    # Daily CVE & advisory drift scan (06:00 UTC)
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  vexa-sca-scan:
+    name: Vexa SCA, SAST & Secrets Gate
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Resolve vexa-sca version from workspace Cargo.toml
+        id: sca-version
+        shell: bash
+        run: |
+          set -euo pipefail
+          # In the vexa monorepo, vexa-sca is a workspace member — read the
+          # workspace version as the canonical version for cache-keying.
+          TAG=$(node -e '
+            const fs = require("fs");
+            const toml = fs.readFileSync("Cargo.toml", "utf8");
+            const m = toml.match(/^version\s*=\s*"([^"]+)"/m);
+            if (!m) {
+              console.error("Failed to resolve workspace version from Cargo.toml");
+              process.exit(1);
+            }
+            process.stdout.write("v" + m[1]);
+          ')
+          echo "Resolved vexa-sca version: ${TAG}"
+          printf 'tag=%s\n' "${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache compiled vexa-sca binary
+        id: cache-vexa-sca
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/vexa-sca-bin
+          key: vexa-sca-${{ runner.os }}-${{ runner.arch }}-${{ steps.sca-version.outputs.tag }}-${{ hashFiles('crates/vexa-sca/**', 'crates/vexa-core/**', 'Cargo.lock') }}
+
+      - name: Install Rust toolchain (cache miss only)
+        if: steps.cache-vexa-sca.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - name: Build vexa-sca from workspace (cache miss only)
+        if: steps.cache-vexa-sca.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          RUNNER_TEMP_DIR: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          BIN_DIR="${RUNNER_TEMP_DIR}/vexa-sca-bin"
+          mkdir -p "${BIN_DIR}"
+          cargo build --locked --release -p vexa-sca --bin vexa-sca
+          cp target/release/vexa-sca "${BIN_DIR}/vexa-sca"
+          chmod +x "${BIN_DIR}/vexa-sca"
+
+      - name: Add vexa-sca to PATH
+        shell: bash
+        env:
+          BIN_DIR: ${{ runner.temp }}/vexa-sca-bin
+        run: |
+          set -euo pipefail
+          printf '%s\n' "${BIN_DIR}" >> "$GITHUB_PATH"
+
+      - name: Gate 1 — Actionable dependency SCA (High/Critical with known fix)
+        shell: bash
+        run: |
+          vexa-sca ci . \
+            --fail-on high \
+            --ignore-unfixed \
+            --sarif-file vexa-sca-deps.sarif \
+            --sbom cyclonedx \
+            --sbom-file vexa-sca-sbom.cdx.json
+
+      - name: Gate 2 — Code security (SAST & Secrets)
+        shell: bash
+        run: |
+          vexa-sca ci . \
+            --sast \
+            --secrets \
+            --fail-on high \
+            --ignore-unfixed \
+            --sarif-file vexa-sca-code.sarif
+
+      - name: Full advisory & license visibility report (non-blocking)
+        if: always()
+        shell: bash
+        run: |
+          vexa-sca scan . \
+            --no-fail \
+            --html-file vexa-sca-report.html \
+            --sarif-file vexa-sca-full.sarif
+
+      - name: Upload dependency SCA SARIF to GitHub Code Scanning
+        if: always() && hashFiles('vexa-sca-deps.sarif') != ''
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: vexa-sca-deps.sarif
+          category: vexa-sca-deps
+
+      - name: Upload code security SARIF to GitHub Code Scanning
+        if: always() && hashFiles('vexa-sca-code.sarif') != ''
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: vexa-sca-code.sarif
+          category: vexa-sca-code
+
+      - name: Archive scan reports & SBOM
+        if: always()
+        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+        with:
+          name: vexa-sca-reports
+          if-no-files-found: ignore
+          path: |
+            vexa-sca-report.html
+            vexa-sca-deps.sarif
+            vexa-sca-code.sarif
+            vexa-sca-full.sarif
+            vexa-sca-sbom.cdx.json

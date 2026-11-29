@@ -12,107 +12,431 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
-  build-binaries:
+  # ── 1. Release Gate — Full Quality Bar on All Platforms ───────────────────
+  release-gate:
+    name: Mandatory Release Gate (${{ matrix.os }})
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+
+      - name: Verify tag, Cargo.toml, and npm/vexa/package.json version alignment
+        shell: bash
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          CARGO_VER=$(grep -m 1 '^version = ' Cargo.toml | cut -d '"' -f 2)
+          NPM_VER=$(node -p 'require("./npm/vexa/package.json").version')
+          if [ "$CARGO_VER" != "$NPM_VER" ]; then
+            echo "::error::Version mismatch: Cargo.toml ($CARGO_VER) != npm/vexa/package.json ($NPM_VER)"
+            exit 1
+          fi
+          if [ "$REF_TYPE" = "tag" ] && [ "$REF_NAME" != "v$CARGO_VER" ]; then
+            echo "::error::Tag mismatch: pushed tag ($REF_NAME) != v$CARGO_VER"
+            exit 1
+          fi
+          echo "Version aligned: $CARGO_VER ✓"
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (deny warnings)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Full test suite validation
+        env:
+          VEXA_CREDENTIALS_PATH: ${{ runner.temp }}/vexa-test-credentials.json
+        run: cargo test --workspace --all-targets --locked
+
+  # ── 2. Cross-Platform Binary Build ────────────────────────────────────────
+  build:
     name: Build (${{ matrix.npm_pkg }})
+    needs: [release-gate]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
+            target: x86_64-unknown-linux-musl
             npm_pkg: linux-x64
             npm_os: linux
             npm_cpu: x64
+            arch_name: linux-x86_64
+            use_cross: true
             ext: ""
           - os: ubuntu-latest
-            target: aarch64-unknown-linux-gnu
+            target: aarch64-unknown-linux-musl
             npm_pkg: linux-arm64
             npm_os: linux
             npm_cpu: arm64
-            ext: ""
+            arch_name: linux-aarch64
             use_cross: true
+            ext: ""
           - os: macos-latest
             target: x86_64-apple-darwin
             npm_pkg: darwin-x64
             npm_os: darwin
             npm_cpu: x64
+            arch_name: macos-x86_64
+            use_cross: false
             ext: ""
           - os: macos-latest
             target: aarch64-apple-darwin
             npm_pkg: darwin-arm64
             npm_os: darwin
             npm_cpu: arm64
+            arch_name: macos-aarch64
+            use_cross: false
             ext: ""
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             npm_pkg: win32-x64
             npm_os: win32
             npm_cpu: x64
+            arch_name: windows-x86_64
+            use_cross: false
             ext: ".exe"
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Extract version
+        id: get_version
+        shell: bash
+        run: |
+          if [ -n "${{ inputs.version }}" ]; then
+            echo "VERSION=v${{ inputs.version }}" >> $GITHUB_ENV
+            echo "RAW_VERSION=${{ inputs.version }}" >> $GITHUB_ENV
+          else
+            VER=$(grep -m 1 "^version = " Cargo.toml | cut -d '"' -f 2)
+            echo "VERSION=v$VER" >> $GITHUB_ENV
+            echo "RAW_VERSION=$VER" >> $GITHUB_ENV
+          fi
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
 
-      - name: Install cross (linux-arm64)
+      - name: Install cross (pinned)
         if: matrix.use_cross
-        run: cargo install cross --locked
+        run: cargo install cross --version 0.2.5 --locked
 
-      - name: Build vexa-sca and arc
+      - name: Build vexa-sca binary
         shell: bash
         run: |
           if [ "${{ matrix.use_cross }}" = "true" ]; then
             cross build --release --locked --target ${{ matrix.target }} -p vexa-sca --bin vexa-sca
-            cross build --release --locked --target ${{ matrix.target }} -p arc-cli --bin arc
           else
             cargo build --release --locked --target ${{ matrix.target }} -p vexa-sca --bin vexa-sca
+          fi
+
+      - name: Build arc binary
+        shell: bash
+        run: |
+          if [ "${{ matrix.use_cross }}" = "true" ]; then
+            cross build --release --locked --target ${{ matrix.target }} -p arc-cli --bin arc
+          else
             cargo build --release --locked --target ${{ matrix.target }} -p arc-cli --bin arc
           fi
 
-      - name: Package platform artifact
+      - name: Prepare release directory
         shell: bash
         run: |
-          mkdir -p dist/${{ matrix.npm_pkg }}/bin
-          cp target/${{ matrix.target }}/release/vexa-sca${{ matrix.ext }} dist/${{ matrix.npm_pkg }}/bin/
-          cp target/${{ matrix.target }}/release/arc${{ matrix.ext }} dist/${{ matrix.npm_pkg }}/bin/
+          mkdir -p release/bin
+          cp target/${{ matrix.target }}/release/vexa-sca${{ matrix.ext }} release/bin/
+          cp target/${{ matrix.target }}/release/arc${{ matrix.ext }} release/bin/
+          cp README.md release/
 
-      - uses: actions/upload-artifact@v4
+      - name: Create zip (Unix)
+        if: matrix.os != 'windows-latest'
+        run: |
+          cd release
+          zip -r ../vexa-${{ env.VERSION }}-${{ matrix.arch_name }}.zip .
+
+      - name: Create zip (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          Compress-Archive -Path release\* -DestinationPath vexa-${{ env.VERSION }}-${{ matrix.arch_name }}.zip
+
+      - name: Upload zip artifact
+        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+        with:
+          name: vexa-${{ matrix.arch_name }}
+          path: vexa-${{ env.VERSION }}-${{ matrix.arch_name }}.zip
+
+      - name: Upload npm platform artifact (bin only)
+        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
         with:
           name: bin-${{ matrix.npm_pkg }}
-          path: dist/${{ matrix.npm_pkg }}
+          path: |
+            target/${{ matrix.target }}/release/vexa-sca${{ matrix.ext }}
+            target/${{ matrix.target }}/release/arc${{ matrix.ext }}
 
-  publish-npm:
-    name: Publish to npm
-    needs: build-binaries
+  # ── 3. Create GitHub Release with SBOM, checksums, Cosign & attestation ───
+  release:
+    name: Create GitHub Release
+    needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-          registry-url: "https://registry.npmjs.org"
+      - name: Checkout code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - uses: actions/download-artifact@v4
+      - name: Extract version
+        shell: bash
+        run: |
+          if [ -n "${{ inputs.version }}" ]; then
+            echo "VERSION=v${{ inputs.version }}" >> $GITHUB_ENV
+          else
+            VER=$(grep -m 1 "^version = " Cargo.toml | cut -d '"' -f 2)
+            echo "VERSION=v$VER" >> $GITHUB_ENV
+          fi
+
+      - name: Download all zip artifacts
+        uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4.1.8
         with:
           path: artifacts
+          pattern: vexa-*
 
-      - name: Publish platform packages & @vexasec/vexa
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@d7d6bc7722e3daa8354c50bcb52f4837da5e9b6a # v3.8.1
+
+      - name: Generate Syft SBOM for artifacts
+        uses: anchore/sbom-action@f325610c9f50a54015d37c8d16cb3b0e2c8f4de0 # v0.18.0
+        with:
+          path: ./artifacts
+          format: spdx-json
+          output-file: artifacts/vexa-sbom.spdx.json
+          upload-release-assets: false
+
+      - name: Generate SHA-256 & SHA-512 checksums
+        shell: bash
         run: |
-          if [ -z "$NODE_AUTH_TOKEN" ]; then
-            echo "::error::NPM_TOKEN repository secret is required to publish to npm."
+          cd artifacts
+          echo "# SHA-256 Digests" > checksums.txt
+          find . -type f \( -name "*.zip" \) -exec sha256sum {} + | sed 's|./[^/]*/||' >> checksums.txt
+          echo "" >> checksums.txt
+          echo "# SHA-512 Digests" >> checksums.txt
+          find . -type f \( -name "*.zip" \) -exec sha512sum {} + | sed 's|./[^/]*/||' >> checksums.txt
+          echo "Generated checksums.txt:"
+          cat checksums.txt
+
+      - name: Sign checksums with Cosign (keyless — fail-closed)
+        shell: bash
+        run: |
+          SIGNED=0
+          for i in 1 2 3; do
+            if cosign sign-blob --yes \
+              --bundle artifacts/checksums.txt.bundle \
+              artifacts/checksums.txt; then
+              SIGNED=1
+              break
+            fi
+            echo "Retrying cosign sign-blob in 5s (attempt $i/3)..."
+            sleep 5
+          done
+          if [ "$SIGNED" -ne 1 ]; then
+            echo "::error::Cryptographic signing with Cosign failed. Failing release gate closed."
             exit 1
           fi
-          VERSION="${GITHUB_REF_NAME#v}"
+
+      - name: Sign checksums with Ed25519 release key (optional zero-dependency verifier)
+        shell: bash
+        env:
+          VEXA_RELEASE_SIGNING_KEY_PEM: ${{ secrets.VEXA_RELEASE_SIGNING_KEY_PEM }}
+        run: |
+          KEY_RAW="${VEXA_RELEASE_SIGNING_KEY_PEM:-}"
+          if [ -z "$(printf '%s' "$KEY_RAW" | tr -d '[:space:]')" ]; then
+            echo "VEXA_RELEASE_SIGNING_KEY_PEM not configured; skipping optional Ed25519 signing."
+            exit 0
+          fi
+
+          KEY_FILE="/tmp/vexa-release-key.pem"
+          trap 'rm -f "$KEY_FILE" "${KEY_FILE}.dec" "${KEY_FILE}.nl"' EXIT
+
+          printf '%s\n' "$KEY_RAW" | tr -d '\r' > "$KEY_FILE"
+          if ! grep -qF -- "-----BEGIN " "$KEY_FILE"; then
+            if base64 -d "$KEY_FILE" > "${KEY_FILE}.dec" 2>/dev/null && grep -qF -- "-----BEGIN " "${KEY_FILE}.dec"; then
+              tr -d '\r' < "${KEY_FILE}.dec" > "$KEY_FILE"
+            fi
+            rm -f "${KEY_FILE}.dec"
+          elif grep -qF '\n' "$KEY_FILE"; then
+            sed 's/\\n/\n/g' "$KEY_FILE" > "${KEY_FILE}.nl"
+            mv "${KEY_FILE}.nl" "$KEY_FILE"
+          fi
+          chmod 600 "$KEY_FILE"
+
+          if grep -qF -- "-----BEGIN PUBLIC KEY-----" "$KEY_FILE" && ! grep -qF -- "PRIVATE KEY-----" "$KEY_FILE"; then
+            echo "::error::VEXA_RELEASE_SIGNING_KEY_PEM contains a PUBLIC key. Store the private key from 'openssl genpkey -algorithm ED25519'."
+            exit 1
+          fi
+          if grep -qF -- "-----BEGIN OPENSSH PRIVATE KEY-----" "$KEY_FILE"; then
+            echo "::error::VEXA_RELEASE_SIGNING_KEY_PEM is in OpenSSH format. Use 'openssl genpkey -algorithm ED25519 -out vexa-release-private.pem'."
+            exit 1
+          fi
+          if ! grep -qE -- "-----BEGIN .*PRIVATE KEY-----" "$KEY_FILE"; then
+            echo "::error::VEXA_RELEASE_SIGNING_KEY_PEM does not contain a valid PEM private key header. Delete the secret to skip optional Ed25519 signing."
+            exit 1
+          fi
+
+          openssl pkeyutl -sign -inkey "$KEY_FILE" \
+            -rawin -in artifacts/checksums.txt -out artifacts/checksums.txt.ed25519.sig
+
+      - name: Generate SLSA build provenance attestation
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            artifacts/**/*.zip
+
+      - name: Extract release notes from CHANGELOG.md
+        shell: bash
+        run: |
+          VER="${VERSION#v}"
+          if [ -f CHANGELOG.md ]; then
+            awk -v ver="## [${VER}]" '
+              index($0, ver) == 1 { found=1; next }
+              found && /^## \[/ { exit }
+              found { print }
+            ' CHANGELOG.md > release_notes.md
+          fi
+          if [ ! -s release_notes.md ]; then
+            echo "Vexa ${VERSION} release." > release_notes.md
+          fi
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@c95fe1489396fe8a9eb87c0abf8aa5b2ef267fda # v2.2.1
+        with:
+          tag_name: ${{ env.VERSION }}
+          name: Vexa ${{ env.VERSION }}
+          body_path: release_notes.md
+          files: |
+            artifacts/**/*.zip
+            artifacts/checksums.txt*
+            artifacts/vexa-sbom.spdx.json
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ── 4. Smoke-Test Verify-Release ──────────────────────────────────────────
+  verify-release:
+    name: Smoke-Test Published Release (${{ matrix.os }})
+    needs: [release]
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: "20"
+
+      - name: Extract version
+        shell: bash
+        run: |
+          if [ -n "${{ inputs.version }}" ]; then
+            echo "RAW_VERSION=${{ inputs.version }}" >> $GITHUB_ENV
+          else
+            VER=$(grep -m 1 "^version = " Cargo.toml | cut -d '"' -f 2)
+            echo "RAW_VERSION=$VER" >> $GITHUB_ENV
+          fi
+
+      - name: Install npm launcher dependencies
+        run: npm --prefix npm/vexa ci --ignore-scripts
+
+      - name: Verify release binaries — cold & cached execution
+        shell: bash
+        env:
+          VEXA_VERSION: ${{ env.RAW_VERSION }}
+        run: |
+          SMOKE_CACHE="$(mktemp -d)"
+          export XDG_CACHE_HOME="$SMOKE_CACHE"
+          export LOCALAPPDATA="$SMOKE_CACHE"
+
+          # Cold download + SHA-256 + native verification + execute
+          OUT1="$(node npm/vexa/bin/vexa-sca.js --version)"
+          echo "Cold run (vexa-sca): $OUT1"
+          echo "$OUT1" | grep -F "$VEXA_VERSION"
+
+          OUT2="$(node npm/vexa/bin/arc.js --version)"
+          echo "Cold run (arc): $OUT2"
+          echo "$OUT2" | grep -F "$VEXA_VERSION"
+
+          # Warm cache hit + re-verification
+          OUT3="$(node npm/vexa/bin/vexa-sca.js --version)"
+          echo "Cached run (vexa-sca): $OUT3"
+          echo "$OUT3" | grep -F "$VEXA_VERSION"
+
+          rm -rf "$SMOKE_CACHE"
+
+  # ── 5. Publish @vexasec/vexa to npm ───────────────────────────────────────
+  publish-npm:
+    name: Publish @vexasec/vexa to npm
+    needs: [release, verify-release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Download bin artifacts
+        uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4.1.8
+        with:
+          path: artifacts
+          pattern: bin-*
+
+      - name: Publish platform packages + @vexasec/vexa
+        shell: bash
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_TRUSTED_PUBLISHING: ${{ vars.NPM_TRUSTED_PUBLISHING }}
+        run: |
+          if [ -z "${NODE_AUTH_TOKEN:-}" ] && [ "${NPM_TRUSTED_PUBLISHING:-false}" != "true" ]; then
+            echo "::notice::Skipping npm publish: configure secrets.NPM_TOKEN or set vars.NPM_TRUSTED_PUBLISHING=true for OIDC Trusted Publishing."
+            exit 0
+          fi
+
           if [ -n "${{ inputs.version }}" ]; then
             VERSION="${{ inputs.version }}"
+          else
+            VERSION=$(grep -m 1 '^version = ' Cargo.toml | cut -d '"' -f 2)
           fi
 
           declare -A OS_MAP=( ["linux-x64"]="linux" ["linux-arm64"]="linux" ["darwin-x64"]="darwin" ["darwin-arm64"]="darwin" ["win32-x64"]="win32" )
@@ -120,26 +444,50 @@ jobs:
 
           for pkg in linux-x64 linux-arm64 darwin-x64 darwin-arm64 win32-x64; do
             dir="artifacts/bin-$pkg"
-            chmod +x "$dir"/bin/* || true
+            chmod +x "$dir"/vexa-sca* "$dir"/arc* 2>/dev/null || true
+            mkdir -p "$dir/bin"
+            mv "$dir"/vexa-sca* "$dir/bin/" 2>/dev/null || true
+            mv "$dir"/arc* "$dir/bin/" 2>/dev/null || true
+
+            PKG_NAME="@vexasec/vexa-$pkg"
+
+            # Idempotent: skip if already published
+            if npm view "${PKG_NAME}@${VERSION}" version > /dev/null 2>&1; then
+              echo "::notice::${PKG_NAME}@${VERSION} already published; skipping."
+              continue
+            fi
+
             cat > "$dir/package.json" <<EOF
           {
-            "name": "@vexasec/vexa-$pkg",
-            "version": "$VERSION",
-            "description": "Platform binary for @vexasec/vexa ($pkg)",
+            "name": "${PKG_NAME}",
+            "version": "${VERSION}",
+            "description": "Platform binary for @vexasec/vexa (${pkg})",
             "license": "Apache-2.0",
             "os": ["${OS_MAP[$pkg]}"],
             "cpu": ["${CPU_MAP[$pkg]}"],
             "files": ["bin/"]
           }
           EOF
-            npm publish "$dir" --access public
+            npm publish "$dir" --provenance --access public
           done
 
+          # Update @vexasec/vexa wrapper versions
           node -e "
             const fs = require('fs');
             const p = JSON.parse(fs.readFileSync('npm/vexa/package.json', 'utf8'));
-            p.version = '$VERSION';
-            for (const k of Object.keys(p.optionalDependencies)) p.optionalDependencies[k] = '$VERSION';
+            p.version = '${VERSION}';
+            for (const k of Object.keys(p.optionalDependencies)) p.optionalDependencies[k] = '${VERSION}';
             fs.writeFileSync('npm/vexa/package.json', JSON.stringify(p, null, 2) + '\n');
           "
-          npm publish npm/vexa --access public
+
+          WRAPPER_NAME=$(node -p "require('./npm/vexa/package.json').name")
+          if npm view "${WRAPPER_NAME}@${VERSION}" version > /dev/null 2>&1; then
+            echo "::notice::${WRAPPER_NAME}@${VERSION} already published; skipping."
+            exit 0
+          fi
+
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            unset NODE_AUTH_TOKEN
+          fi
+
+          npm publish npm/vexa --provenance --access public
