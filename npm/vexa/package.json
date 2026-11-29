@@ -1,0 +1,44 @@
+{
+  "name": "@vexasec/vexa",
+  "version": "1.9.2",
+  "description": "Vexa Security Platform CLI (vexa-sca & arc) — Software Composition Analysis, AST Reachability, and AI Agent Runtime Control.",
+  "license": "Apache-2.0",
+  "homepage": "https://vexasec.io",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/noviqtechnologies/vexa.git"
+  },
+  "bugs": {
+    "url": "https://github.com/noviqtechnologies/vexa/issues"
+  },
+  "keywords": [
+    "security",
+    "sca",
+    "sbom",
+    "sast",
+    "ai-security",
+    "mcp",
+    "dlp",
+    "vexa"
+  ],
+  "bin": {
+    "vexa-sca": "bin/vexa-sca.js",
+    "vexa": "bin/vexa-sca.js",
+    "sca": "bin/vexa-sca.js",
+    "arc": "bin/arc.js"
+  },
+  "files": [
+    "bin/",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "optionalDependencies": {
+    "@vexasec/vexa-linux-x64": "1.9.2",
+    "@vexasec/vexa-linux-arm64": "1.9.2",
+    "@vexasec/vexa-darwin-x64": "1.9.2",
+    "@vexasec/vexa-darwin-arm64": "1.9.2",
+    "@vexasec/vexa-win32-x64": "1.9.2"
+  }
+}
