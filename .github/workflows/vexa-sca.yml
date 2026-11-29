@@ -33,6 +33,9 @@ jobs:
         uses: Swatinem/rust-cache@82a92a6e8fbeee089604da2575dc567ae9ddeaab # v2.7.5
         continue-on-error: true
 
+      - name: Fetch locked dependencies (warms registry for --locked)
+        run: cargo fetch --locked
+
       - name: Build vexa-sca from workspace (always, incremental via cache)
         shell: bash
         run: |
