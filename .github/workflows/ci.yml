@@ -14,9 +14,6 @@ jobs:
   build-and-test:
     name: Build & Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    env:
-      # Prevent tests from touching real ~/.vexa/credentials.json — uses runner temp dir for cross-OS compat
-      VEXA_CREDENTIALS_PATH: ${{ runner.temp }}/vexa-test-credentials.json
     strategy:
       fail-fast: false
       matrix:
@@ -48,6 +45,9 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Test workspace
+        env:
+          # Prevent tests from touching real ~/.vexa/credentials.json — uses runner temp dir for cross-OS compat
+          VEXA_CREDENTIALS_PATH: ${{ runner.temp }}/vexa-test-credentials.json
         run: cargo test --workspace
 
       - name: Rustfmt check
