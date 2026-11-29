@@ -37,6 +37,7 @@ jobs:
         run: cargo fetch --locked
 
       - name: Build vexa-sca from workspace (always, incremental via cache)
+        id: build-vexa-sca
         shell: bash
         run: |
           set -euo pipefail
@@ -71,7 +72,7 @@ jobs:
             --sarif-file vexa-sca-code.sarif
 
       - name: Full advisory & license visibility report (non-blocking)
-        if: always()
+        if: always() && steps.build-vexa-sca.outcome == 'success'
         shell: bash
         run: |
           vexa-sca scan . \

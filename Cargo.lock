@@ -135,7 +135,6 @@ version = "1.9.2"
 dependencies = [
  "bitflags",
  "chrono",
- "hex",
  "serde",
  "serde_jcs",
  "serde_json",
@@ -168,7 +167,6 @@ name = "arc-dlp"
 version = "1.9.2"
 dependencies = [
  "aho-corasick",
- "arc-core",
  "hex",
  "regex",
  "serde",

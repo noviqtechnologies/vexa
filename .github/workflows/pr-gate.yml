@@ -28,6 +28,7 @@ jobs:
         run: cargo fetch --locked
 
       - name: Build vexa-sca & arc from PR source
+        id: build-binaries
         shell: bash
         run: |
           set -euo pipefail
@@ -74,7 +75,7 @@ jobs:
             --output-json "${{ runner.temp }}/vexa-pr-policy.json" || true
 
       - name: Full advisory report (non-blocking, for PR comment)
-        if: always()
+        if: always() && steps.build-binaries.outcome == 'success'
         shell: bash
         run: |
           vexa-sca scan . \
@@ -83,7 +84,7 @@ jobs:
             --json-file "${{ runner.temp }}/vexa-pr-report.json" || true
 
       - name: Upload redacted PR security & policy report artifact
-        if: always()
+        if: always() && steps.build-binaries.outcome == 'success'
         uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
         with:
           name: vexa-pr-gate-report
