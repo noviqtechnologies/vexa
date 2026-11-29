@@ -1,0 +1,112 @@
+name: CI
+
+on:
+  push:
+    branches: ["main", "fix/**", "feat/**"]
+  pull_request:
+    branches: ["main"]
+
+env:
+  RUST_BACKTRACE: 1
+  CARGO_TERM_COLOR: always
+  # Prevent tests from touching real ~/.vexa/credentials.json — uses runner temp dir for cross-OS compat
+  VEXA_CREDENTIALS_PATH: ${{ runner.temp }}/vexa-test-credentials.json
+
+jobs:
+  build-and-test:
+    name: Build & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        toolchain: [stable]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry & build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: ${{ runner.os }}-cargo-
+
+      - name: Check workspace (all targets)
+        run: cargo check --workspace --all-targets
+
+      - name: Clippy (deny warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test workspace
+        run: cargo test --workspace
+
+      - name: Rustfmt check
+        run: cargo fmt --all -- --check
+
+  security-audit:
+    name: Security Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+      - name: Run cargo audit
+        run: cargo audit
+
+  forbid-unsafe:
+    # Pure crates (no libc/WinAPI): must use #![forbid(unsafe_code)]
+    # Mixed crates (libc/WinAPI needed): use #![deny(unsafe_code)] + targeted #[allow] per site
+    name: Verify unsafe_code policy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check forbid(unsafe_code) on pure crates
+        run: |
+          FORBID_CRATES="crates/vexa-core crates/vexa-sca crates/arc-core crates/arc-dlp crates/arc-discover crates/arc-telemetry"
+          for crate_dir in $FORBID_CRATES; do
+            src="$crate_dir/src/lib.rs"
+            if [ -f "$src" ] && ! grep -q '#!\[forbid(unsafe_code)\]' "$src"; then
+              echo "MISSING #![forbid(unsafe_code)] in $src — pure crates must forbid unsafe"
+              exit 1
+            fi
+          done
+          echo "All pure crates have #![forbid(unsafe_code)] ✓"
+      - name: Check deny(unsafe_code) on mixed crates (libc/WinAPI)
+        run: |
+          # arc-hooks, arc-firewall, arc-policy-engine use libc/Windows APIs and need targeted unsafe.
+          # They must have #![deny(unsafe_code)] + file-level #![allow(unsafe_code)] with SAFETY comments.
+          DENY_CRATES="crates/arc-hooks crates/arc-firewall crates/arc-policy-engine"
+          for crate_dir in $DENY_CRATES; do
+            src="$crate_dir/src/lib.rs"
+            if [ -f "$src" ] && ! grep -q '#!\[deny(unsafe_code)\]' "$src"; then
+              echo "MISSING #![deny(unsafe_code)] in $src — mixed crates must deny unsafe at crate level"
+              exit 1
+            fi
+          done
+          echo "All mixed crates have #![deny(unsafe_code)] ✓"
+      - name: Ensure no unacknowledged unsafe in CI-audited files
+        run: |
+          # Confirm that every unsafe block in mixed crates has a file-level allow annotation
+          # (If this grep finds unsafe blocks in files WITHOUT an allow directive, the build should fail)
+          for f in \
+            crates/arc-hooks/src/process_containment.rs \
+            crates/arc-hooks/src/principal.rs \
+            crates/arc-firewall/src/remediation.rs \
+            crates/arc-policy-engine/src/approval.rs; do
+            if grep -q 'unsafe' "$f" && ! grep -q '#!\[allow(unsafe_code)\]\|#\[allow(unsafe_code)\]' "$f"; then
+              echo "File $f has unsafe code but no allow annotation — add a targeted allow with SAFETY comment"
+              exit 1
+            fi
+          done
+          echo "All unsafe sites have allow annotations ✓"
