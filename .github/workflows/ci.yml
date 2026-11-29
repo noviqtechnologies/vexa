@@ -9,13 +9,14 @@ on:
 env:
   RUST_BACKTRACE: 1
   CARGO_TERM_COLOR: always
-  # Prevent tests from touching real ~/.vexa/credentials.json — uses runner temp dir for cross-OS compat
-  VEXA_CREDENTIALS_PATH: ${{ runner.temp }}/vexa-test-credentials.json
 
 jobs:
   build-and-test:
     name: Build & Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    env:
+      # Prevent tests from touching real ~/.vexa/credentials.json — uses runner temp dir for cross-OS compat
+      VEXA_CREDENTIALS_PATH: ${{ runner.temp }}/vexa-test-credentials.json
     strategy:
       fail-fast: false
       matrix:

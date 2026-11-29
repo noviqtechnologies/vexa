@@ -107,8 +107,8 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           if [ -z "$NODE_AUTH_TOKEN" ]; then
-            echo "NPM_TOKEN secret not configured; skipping npm publish."
-            exit 0
+            echo "::error::NPM_TOKEN repository secret is required to publish to npm."
+            exit 1
           fi
           VERSION="${GITHUB_REF_NAME#v}"
           if [ -n "${{ inputs.version }}" ]; then
