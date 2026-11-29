@@ -91,9 +91,6 @@ jobs:
     name: Publish to npm
     needs: build-binaries
     runs-on: ubuntu-latest
-    if: env.NPM_TOKEN != ''
-    env:
-      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -109,6 +106,10 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "NPM_TOKEN secret not configured; skipping npm publish."
+            exit 0
+          fi
           VERSION="${GITHUB_REF_NAME#v}"
           if [ -n "${{ inputs.version }}" ]; then
             VERSION="${{ inputs.version }}"
