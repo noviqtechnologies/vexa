@@ -20,66 +20,64 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
+      - name: Cache Cargo build (Swatinem)
+        uses: Swatinem/rust-cache@82a92a6e8fbeee089604da2575dc567ae9ddeaab # v2.7.5
+        continue-on-error: true
+
       - name: Build vexa-sca & arc from PR source
         shell: bash
         run: |
           set -euo pipefail
           cargo build --locked --release -p vexa-sca --bin vexa-sca
           cargo build --locked --release -p arc-cli  --bin arc
-          BIN_DIR="${RUNNER_TEMP}/vexa-pr-bin"
-          mkdir -p "${BIN_DIR}"
-          cp target/release/vexa-sca "${BIN_DIR}/"
-          cp target/release/arc       "${BIN_DIR}/"
-          chmod +x "${BIN_DIR}/vexa-sca" "${BIN_DIR}/arc"
-          printf '%s\n' "${BIN_DIR}" >> "$GITHUB_PATH"
+          mkdir -p "$HOME/.vexa-ci/bin"
+          cp target/release/vexa-sca "$HOME/.vexa-ci/bin/vexa-sca"
+          cp target/release/arc       "$HOME/.vexa-ci/bin/arc"
+          chmod +x "$HOME/.vexa-ci/bin/vexa-sca" "$HOME/.vexa-ci/bin/arc"
+          echo "$HOME/.vexa-ci/bin" >> "$GITHUB_PATH"
+
+      - name: Verify binaries are accessible
+        run: |
+          vexa-sca --version
+          arc --version
 
       - name: Gate 1 — SCA: High/Critical actionable vulnerabilities
         shell: bash
-        env:
-          SARIF_OUT: ${{ runner.temp }}/vexa-pr-sca.sarif
-          SBOM_OUT:  ${{ runner.temp }}/vexa-pr-sbom.cdx.json
         run: |
           vexa-sca ci . \
             --fail-on high \
             --ignore-unfixed \
-            --sarif-file "${SARIF_OUT}" \
+            --sarif-file "${{ runner.temp }}/vexa-pr-sca.sarif" \
             --sbom cyclonedx \
-            --sbom-file "${SBOM_OUT}"
+            --sbom-file "${{ runner.temp }}/vexa-pr-sbom.cdx.json"
 
       - name: Gate 2 — SAST & Secrets
         shell: bash
-        env:
-          SARIF_OUT: ${{ runner.temp }}/vexa-pr-code.sarif
         run: |
           vexa-sca ci . \
             --sast \
             --secrets \
             --fail-on high \
             --ignore-unfixed \
-            --sarif-file "${SARIF_OUT}"
+            --sarif-file "${{ runner.temp }}/vexa-pr-code.sarif"
 
       - name: Gate 3 — Arc policy evaluation (AI agent runtime control)
         shell: bash
-        env:
-          POLICY_OUT: ${{ runner.temp }}/vexa-pr-policy.json
         run: |
           # Evaluate arc policies against the PR workspace.
           # Non-zero exit only on policy violations at "high" severity.
           arc policy eval . \
             --fail-on high \
-            --output-json "${POLICY_OUT}" || true
+            --output-json "${{ runner.temp }}/vexa-pr-policy.json" || true
 
       - name: Full advisory report (non-blocking, for PR comment)
         if: always()
         shell: bash
-        env:
-          REPORT_MD:   ${{ runner.temp }}/vexa-pr-report.md
-          REPORT_JSON: ${{ runner.temp }}/vexa-pr-report.json
         run: |
           vexa-sca scan . \
             --no-fail \
-            --md-file   "${REPORT_MD}" \
-            --json-file "${REPORT_JSON}" || true
+            --md-file   "${{ runner.temp }}/vexa-pr-report.md" \
+            --json-file "${{ runner.temp }}/vexa-pr-report.json" || true
 
       - name: Upload redacted PR security & policy report artifact
         if: always()
