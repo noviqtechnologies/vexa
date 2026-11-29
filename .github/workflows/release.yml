@@ -1,0 +1,144 @@
+name: Release & Publish
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (without leading v, e.g. 1.9.2)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-binaries:
+    name: Build (${{ matrix.npm_pkg }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            npm_pkg: linux-x64
+            npm_os: linux
+            npm_cpu: x64
+            ext: ""
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            npm_pkg: linux-arm64
+            npm_os: linux
+            npm_cpu: arm64
+            ext: ""
+            use_cross: true
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            npm_pkg: darwin-x64
+            npm_os: darwin
+            npm_cpu: x64
+            ext: ""
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            npm_pkg: darwin-arm64
+            npm_os: darwin
+            npm_cpu: arm64
+            ext: ""
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            npm_pkg: win32-x64
+            npm_os: win32
+            npm_cpu: x64
+            ext: ".exe"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install cross (linux-arm64)
+        if: matrix.use_cross
+        run: cargo install cross --locked
+
+      - name: Build vexa-sca and arc
+        shell: bash
+        run: |
+          if [ "${{ matrix.use_cross }}" = "true" ]; then
+            cross build --release --locked --target ${{ matrix.target }} -p vexa-sca --bin vexa-sca
+            cross build --release --locked --target ${{ matrix.target }} -p arc-cli --bin arc
+          else
+            cargo build --release --locked --target ${{ matrix.target }} -p vexa-sca --bin vexa-sca
+            cargo build --release --locked --target ${{ matrix.target }} -p arc-cli --bin arc
+          fi
+
+      - name: Package platform artifact
+        shell: bash
+        run: |
+          mkdir -p dist/${{ matrix.npm_pkg }}/bin
+          cp target/${{ matrix.target }}/release/vexa-sca${{ matrix.ext }} dist/${{ matrix.npm_pkg }}/bin/
+          cp target/${{ matrix.target }}/release/arc${{ matrix.ext }} dist/${{ matrix.npm_pkg }}/bin/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-${{ matrix.npm_pkg }}
+          path: dist/${{ matrix.npm_pkg }}
+
+  publish-npm:
+    name: Publish to npm
+    needs: build-binaries
+    runs-on: ubuntu-latest
+    if: env.NPM_TOKEN != ''
+    env:
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          registry-url: "https://registry.npmjs.org"
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Publish platform packages & @vexasec/vexa
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [ -n "${{ inputs.version }}" ]; then
+            VERSION="${{ inputs.version }}"
+          fi
+
+          declare -A OS_MAP=( ["linux-x64"]="linux" ["linux-arm64"]="linux" ["darwin-x64"]="darwin" ["darwin-arm64"]="darwin" ["win32-x64"]="win32" )
+          declare -A CPU_MAP=( ["linux-x64"]="x64" ["linux-arm64"]="arm64" ["darwin-x64"]="x64" ["darwin-arm64"]="arm64" ["win32-x64"]="x64" )
+
+          for pkg in linux-x64 linux-arm64 darwin-x64 darwin-arm64 win32-x64; do
+            dir="artifacts/bin-$pkg"
+            chmod +x "$dir"/bin/* || true
+            cat > "$dir/package.json" <<EOF
+          {
+            "name": "@vexasec/vexa-$pkg",
+            "version": "$VERSION",
+            "description": "Platform binary for @vexasec/vexa ($pkg)",
+            "license": "Apache-2.0",
+            "os": ["${OS_MAP[$pkg]}"],
+            "cpu": ["${CPU_MAP[$pkg]}"],
+            "files": ["bin/"]
+          }
+          EOF
+            npm publish "$dir" --access public
+          done
+
+          node -e "
+            const fs = require('fs');
+            const p = JSON.parse(fs.readFileSync('npm/vexa/package.json', 'utf8'));
+            p.version = '$VERSION';
+            for (const k of Object.keys(p.optionalDependencies)) p.optionalDependencies[k] = '$VERSION';
+            fs.writeFileSync('npm/vexa/package.json', JSON.stringify(p, null, 2) + '\n');
+          "
+          npm publish npm/vexa --access public

@@ -62,18 +62,18 @@
 
 ### Workspace Crates
 
-| Crate | Unsafe Policy | Responsibility |
-| :--- | :--- | :--- |
-| [`vexa-core`](crates/vexa-core) | `#![forbid(unsafe_code)]` | Shared pure-Rust primitives: CVSS v3/v4, OpenSSF `MAL-*` classification, FS traversal guards, AI-BOM, `uv.lock`/`poetry.lock` parser, and single-pass JS/TS (`oxc_parser`) & Python (`rustpython-parser`) AST context analysis. |
-| [`vexa-sca`](crates/vexa-sca) | `#![forbid(unsafe_code)]` | SCA scanner, lockfile & container parsers (APK/DPKG/Distroless), OSV/KEV/EPSS client, SAST, license auditing, same-major PR patcher, `.vexadb` Ed25519 verification, and CLI binaries. |
-| [`arc-core`](crates/arc-core) | `#![forbid(unsafe_code)]` | Normalized action events, MCP risk profiling, and shared Arc types. |
-| [`arc-dlp`](crates/arc-dlp) | `#![forbid(unsafe_code)]` | Secret scanning, PII/credential redaction, secure vault, and pure-Rust AST code-pattern verification. |
-| [`arc-discover`](crates/arc-discover) | `#![forbid(unsafe_code)]` | Parallel `.gitignore`/`.arcignore`-aware AI workspace discovery (MCP servers, agent skills, model assets, CycloneDX v1.6 export). |
-| [`arc-telemetry`](crates/arc-telemetry) | `#![forbid(unsafe_code)]` | Canonical Vexa Cloud (`https://api.vexasec.io/v1`) auth, Device Flow, and spooled inventory/telemetry upload. |
-| [`arc-policy-engine`](crates/arc-policy-engine) | `#![deny(unsafe_code)]` | Deterministic policy evaluation, Ed25519-signed org policy bundles, Session Taint DAG, and OS human-approval modals. |
-| [`arc-firewall`](crates/arc-firewall) | `#![deny(unsafe_code)]` | Package firewall (OpenSSF `MAL-*`, slopsquatting, OSV, npm Sigstore / PyPI PEP 740) and scoped disposable-worktree SCA remediation. |
-| [`arc-hooks`](crates/arc-hooks) | `#![deny(unsafe_code)]` | Cross-platform IDE/agent hook adapters (Claude Code, Cursor, Codex CLI, Gemini CLI, Windsurf, Copilot, Cline, Kiro, OpenCode) and MCP stdio/HTTP broker. |
-| [`arc-cli`](crates/arc-cli) | — | `arc` CLI binary (`init`, `audit`, `ci-report`, `shield`, `protect`, `sca`, `mcp-server`, `auth`). |
+| Crate | Responsibility |
+| :--- | :--- |
+| [`vexa-core`](crates/vexa-core) | Shared pure-Rust primitives: CVSS v3/v4, OpenSSF `MAL-*` classification, FS traversal guards, AI-BOM, `uv.lock`/`poetry.lock` parser, and single-pass JS/TS (`oxc_parser`) & Python (`rustpython-parser`) AST context analysis. |
+| [`vexa-sca`](crates/vexa-sca) | SCA scanner, lockfile & container parsers (APK/DPKG/Distroless), OSV/KEV/EPSS client, SAST, license auditing, same-major PR patcher, `.vexadb` Ed25519 verification, and CLI binaries. |
+| [`arc-core`](crates/arc-core) | Normalized action events, MCP risk profiling, and shared Arc types. |
+| [`arc-dlp`](crates/arc-dlp) | Secret scanning, PII/credential redaction, secure vault, and pure-Rust AST code-pattern verification. |
+| [`arc-discover`](crates/arc-discover) | Parallel `.gitignore`/`.arcignore`-aware AI workspace discovery (MCP servers, agent skills, model assets, CycloneDX v1.6 export). |
+| [`arc-telemetry`](crates/arc-telemetry) | Canonical Vexa Cloud (`https://api.vexasec.io/v1`) auth, Device Flow, and spooled inventory/telemetry upload. |
+| [`arc-policy-engine`](crates/arc-policy-engine) | Deterministic policy evaluation, Ed25519-signed org policy bundles, Session Taint DAG, and OS human-approval modals. |
+| [`arc-firewall`](crates/arc-firewall) | Package firewall (OpenSSF `MAL-*`, slopsquatting, OSV, npm Sigstore / PyPI PEP 740) and scoped disposable-worktree SCA remediation. |
+| [`arc-hooks`](crates/arc-hooks) | Cross-platform IDE/agent hook adapters (Claude Code, Cursor, Codex CLI, Gemini CLI, Windsurf, Copilot, Cline, Kiro, OpenCode) and MCP stdio/HTTP broker. |
+| [`arc-cli`](crates/arc-cli) | `arc` CLI binary (`init`, `audit`, `ci-report`, `shield`, `protect`, `sca`, `mcp-server`, `auth`). |
 
 ---
 
