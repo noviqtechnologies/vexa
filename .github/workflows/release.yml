@@ -376,28 +376,30 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Extract version
+      - name: Extract version and platform package
         shell: bash
         run: |
           if [ -n "${{ inputs.version }}" ]; then
-            echo "RAW_VERSION=${{ inputs.version }}" >> $GITHUB_ENV
+            echo "RAW_VERSION=${{ inputs.version }}" >> "$GITHUB_ENV"
           else
             VER=$(grep -m 1 "^version = " Cargo.toml | cut -d '"' -f 2)
-            echo "RAW_VERSION=$VER" >> $GITHUB_ENV
+            echo "RAW_VERSION=$VER" >> "$GITHUB_ENV"
           fi
+          NPM_PKG="$(node -p 'process.platform + "-" + process.arch')"
+          echo "NPM_PKG=$NPM_PKG" >> "$GITHUB_ENV"
 
-      - name: Download linux-x64 binary artifact for npm launcher verification
+      - name: Download platform binary artifact for npm launcher verification
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: bin-linux-x64
-          path: npm/vexa/node_modules/@vexasec/vexa-linux-x64/bin
+          name: bin-${{ env.NPM_PKG }}
+          path: npm/vexa/node_modules/@vexasec/vexa-${{ env.NPM_PKG }}/bin
 
       - name: Verify release binaries via npm launcher
         shell: bash
         env:
           VEXA_VERSION: ${{ env.RAW_VERSION }}
         run: |
-          chmod +x npm/vexa/node_modules/@vexasec/vexa-linux-x64/bin/*
+          chmod +x "npm/vexa/node_modules/@vexasec/vexa-${NPM_PKG}/bin/"*
 
           OUT1="$(node npm/vexa/bin/vexa-sca.js --version)"
           echo "Launcher run (vexa-sca): $OUT1"
