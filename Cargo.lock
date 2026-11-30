@@ -103,7 +103,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "arc-cli"
-version = "1.9.2"
+version = "1.9.3"
 dependencies = [
  "arc-core",
  "arc-discover",
@@ -131,7 +131,7 @@ dependencies = [
 
 [[package]]
 name = "arc-core"
-version = "1.9.2"
+version = "1.9.3"
 dependencies = [
  "bitflags",
  "chrono",
@@ -145,7 +145,7 @@ dependencies = [
 
 [[package]]
 name = "arc-discover"
-version = "1.9.2"
+version = "1.9.3"
 dependencies = [
  "arc-core",
  "arc-dlp",
@@ -164,7 +164,7 @@ dependencies = [
 
 [[package]]
 name = "arc-dlp"
-version = "1.9.2"
+version = "1.9.3"
 dependencies = [
  "aho-corasick",
  "hex",
@@ -179,7 +179,7 @@ dependencies = [
 
 [[package]]
 name = "arc-firewall"
-version = "1.9.2"
+version = "1.9.3"
 dependencies = [
  "arc-core",
  "chrono",
@@ -200,7 +200,7 @@ dependencies = [
 
 [[package]]
 name = "arc-hooks"
-version = "1.9.2"
+version = "1.9.3"
 dependencies = [
  "arc-core",
  "arc-dlp",
@@ -222,7 +222,7 @@ dependencies = [
 
 [[package]]
 name = "arc-policy-engine"
-version = "1.9.2"
+version = "1.9.3"
 dependencies = [
  "arc-core",
  "arc-dlp",
@@ -240,7 +240,7 @@ dependencies = [
 
 [[package]]
 name = "arc-telemetry"
-version = "1.9.2"
+version = "1.9.3"
 dependencies = [
  "arc-core",
  "arc-dlp",

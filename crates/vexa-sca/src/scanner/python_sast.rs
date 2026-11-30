@@ -134,15 +134,10 @@ impl<'a> PySastVisitor<'a> {
                 for alias in &imp.names {
                     let full = alias.name.as_str();
                     let top = full.split('.').next().unwrap_or(full);
-                    let local = alias
-                        .asname
-                        .as_ref()
-                        .map(|a| a.as_str())
-                        .unwrap_or(top);
+                    let local = alias.asname.as_ref().map(|a| a.as_str()).unwrap_or(top);
                     self.module_aliases
                         .insert(local.to_string(), full.to_string());
-                    self.module_aliases
-                        .insert(top.to_string(), top.to_string());
+                    self.module_aliases.insert(top.to_string(), top.to_string());
                 }
             }
             Stmt::ImportFrom(imp) => {
@@ -156,15 +151,9 @@ impl<'a> PySastVisitor<'a> {
                         if orig == "*" {
                             continue;
                         }
-                        let local = alias
-                            .asname
-                            .as_ref()
-                            .map(|a| a.as_str())
-                            .unwrap_or(orig);
-                        self.named_aliases.insert(
-                            local.to_string(),
-                            (mod_name.to_string(), orig.to_string()),
-                        );
+                        let local = alias.asname.as_ref().map(|a| a.as_str()).unwrap_or(orig);
+                        self.named_aliases
+                            .insert(local.to_string(), (mod_name.to_string(), orig.to_string()));
                     }
                 }
             }
@@ -420,8 +409,7 @@ impl<'a> PySastVisitor<'a> {
                 return vec![ident.to_string()];
             }
             if let Some(canon_mod) = self.module_aliases.get(ident) {
-                let mut resolved: Vec<String> =
-                    canon_mod.split('.').map(str::to_string).collect();
+                let mut resolved: Vec<String> = canon_mod.split('.').map(str::to_string).collect();
                 resolved.extend(chain);
                 return resolved;
             }
@@ -467,7 +455,9 @@ impl<'a> PySastVisitor<'a> {
         if path.is_empty() {
             return;
         }
-        let line = self.line_idx.line_for_offset(call.range().start().to_usize());
+        let line = self
+            .line_idx
+            .line_for_offset(call.range().start().to_usize());
         let joined = path.join(".");
         let last = path.last().map(String::as_str).unwrap_or("");
 
@@ -658,7 +648,11 @@ impl<'a> PySastVisitor<'a> {
 
         // 5. VEXA-SAST-006: Path Traversal (CWE-22)
         if (path.len() == 1 && last == "open")
-            || (path.len() >= 2 && matches!(last, "read_text" | "write_text" | "read_bytes" | "write_bytes"))
+            || (path.len() >= 2
+                && matches!(
+                    last,
+                    "read_text" | "write_text" | "read_bytes" | "write_bytes"
+                ))
         {
             let target_arg = if last == "open" {
                 call.args.first()
@@ -813,7 +807,11 @@ impl<'a> PySastVisitor<'a> {
             || joined.ends_with("responses.create")
             || joined == "litellm.completion"
             || (matches!(last, "from_template" | "from_messages")
-                && (joined.contains("PromptTemplate") || self.named_aliases.values().any(|(m, _)| m.contains("langchain"))))
+                && (joined.contains("PromptTemplate")
+                    || self
+                        .named_aliases
+                        .values()
+                        .any(|(m, _)| m.contains("langchain"))))
     }
 
     fn call_has_tainted_prompt(&self, call: &ast::ExprCall) -> bool {
@@ -829,9 +827,11 @@ impl<'a> PySastVisitor<'a> {
         }
         // Check positional prompt arg (e.g. from_template("...{user}...", user=x))
         if let Some(first) = call.args.first() {
-            if call.func.as_attribute_expr().is_some_and(|a| {
-                matches!(a.attr.as_str(), "from_template" | "from_messages")
-            }) && self.is_tainted_expr(first)
+            if call
+                .func
+                .as_attribute_expr()
+                .is_some_and(|a| matches!(a.attr.as_str(), "from_template" | "from_messages"))
+                && self.is_tainted_expr(first)
             {
                 return true;
             }
@@ -906,11 +906,10 @@ impl<'a> PySastVisitor<'a> {
                         || Self::is_str_const(&b.left).is_some()
                         || Self::is_str_const(&b.right).is_some())
             }
-            Expr::Call(c) => {
-                c.func
-                    .as_attribute_expr()
-                    .is_some_and(|a| a.attr.as_str() == "format")
-            }
+            Expr::Call(c) => c
+                .func
+                .as_attribute_expr()
+                .is_some_and(|a| a.attr.as_str() == "format"),
             _ => false,
         }
     }
@@ -954,12 +953,18 @@ impl<'a> PySastVisitor<'a> {
                 self.tainted_vars.contains(name) || is_tainted_param_name(name)
             }
             Expr::Attribute(a) => {
-                let path = self.resolve_callee_path(expr).join(".").to_ascii_lowercase();
+                let path = self
+                    .resolve_callee_path(expr)
+                    .join(".")
+                    .to_ascii_lowercase();
                 is_tainted_source_path(&path) || self.is_tainted_expr(&a.value)
             }
             Expr::Subscript(s) => self.is_tainted_expr(&s.value),
             Expr::Call(c) => {
-                let p = self.resolve_callee_path(&c.func).join(".").to_ascii_lowercase();
+                let p = self
+                    .resolve_callee_path(&c.func)
+                    .join(".")
+                    .to_ascii_lowercase();
                 if p == "input" || is_tainted_source_path(&p) || p.starts_with("os.getenv") {
                     return true;
                 }
@@ -985,7 +990,8 @@ impl<'a> PySastVisitor<'a> {
             _ => false,
         }
     }
-}/// Returns true when a resolved dotted path is a known user-controlled taint source.
+}
+/// Returns true when a resolved dotted path is a known user-controlled taint source.
 /// Handles both bare `request.*` and framework-qualified `flask.request.*`,
 /// `fastapi.Request.*`, `django.http.HttpRequest.*`, `starlette.requests.Request.*`, etc.
 fn is_tainted_source_path(path: &str) -> bool {

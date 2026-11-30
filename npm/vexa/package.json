@@ -1,6 +1,6 @@
 {
   "name": "@vexasec/vexa",
-  "version": "1.9.2",
+  "version": "1.9.3",
   "description": "Vexa Security Platform CLI (vexa-sca & arc) — Software Composition Analysis, AST Reachability, and AI Agent Runtime Control.",
   "license": "Apache-2.0",
   "homepage": "https://vexasec.io",
@@ -35,10 +35,10 @@
     "node": ">=18"
   },
   "optionalDependencies": {
-    "@vexasec/vexa-linux-x64": "1.9.2",
-    "@vexasec/vexa-linux-arm64": "1.9.2",
-    "@vexasec/vexa-darwin-x64": "1.9.2",
-    "@vexasec/vexa-darwin-arm64": "1.9.2",
-    "@vexasec/vexa-win32-x64": "1.9.2"
+    "@vexasec/vexa-linux-x64": "1.9.3",
+    "@vexasec/vexa-linux-arm64": "1.9.3",
+    "@vexasec/vexa-darwin-x64": "1.9.3",
+    "@vexasec/vexa-darwin-arm64": "1.9.3",
+    "@vexasec/vexa-win32-x64": "1.9.3"
   }
 }
