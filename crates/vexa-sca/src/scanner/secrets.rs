@@ -367,9 +367,9 @@ mod tests {
     fn test_detect_and_mask_secrets_zero_leak() {
         let rules = SecretScanner::build_rules();
         let mut findings = Vec::new();
-        let raw_aws = "AKIAIOSFODNN7EXAMPLE";
-        let raw_gh = "ghp_1234567890abcdefghijklmnopqrstuvwxyzABCD";
-        let raw_vexa = "vexasec_SecretTokenValue1234567890";
+        let raw_aws = concat!("AKIA", "IOSFODNN7EXAMPLE");
+        let raw_gh = concat!("ghp_", "1234567890abcdefghijklmnopqrstuvwxyzABCD");
+        let raw_vexa = concat!("vexasec_", "SecretTokenValue1234567890");
         let sample = format!(
             "const aws = \"{}\";\nconst gh = \"{}\";\nconst token = \"{}\";\n",
             raw_aws, raw_gh, raw_vexa

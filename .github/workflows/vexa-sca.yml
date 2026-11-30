@@ -51,26 +51,17 @@ jobs:
       - name: Verify vexa-sca binary is accessible
         run: vexa-sca --version
 
-      - name: Gate 1 — Actionable dependency SCA (High/Critical with known fix)
+      - name: Security Gate — SCA, Supply-Chain, Licenses, SAST & Secrets (fail on High/Critical)
         shell: bash
-        run: |
-          vexa-sca ci . \
-            --fail-on high \
-            --ignore-unfixed \
-            --sarif-file vexa-sca-deps.sarif \
-            --sbom cyclonedx \
-            --sbom-file vexa-sca-sbom.cdx.json
-
-      - name: Code security (SAST & Secrets SARIF — advisory for security-tool fixtures)
-        shell: bash
-        env:
-          VEXA_NO_STEP_SUMMARY: "1"
         run: |
           vexa-sca ci . \
             --sast \
             --secrets \
-            --no-fail \
-            --sarif-file vexa-sca-code.sarif
+            --fail-on high \
+            --ignore-unfixed \
+            --sarif-file vexa-sca.sarif \
+            --sbom cyclonedx \
+            --sbom-file vexa-sca-sbom.cdx.json
 
       - name: Full advisory & license visibility report (artifact only)
         if: always() && steps.build-vexa-sca.outcome == 'success'
@@ -83,21 +74,13 @@ jobs:
             --html-file vexa-sca-report.html \
             --sarif-file vexa-sca-full.sarif
 
-      - name: Upload dependency SCA SARIF to GitHub Code Scanning
-        if: always() && hashFiles('vexa-sca-deps.sarif') != ''
+      - name: Upload SARIF to GitHub Code Scanning
+        if: always() && hashFiles('vexa-sca.sarif') != ''
         continue-on-error: true
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
-          sarif_file: vexa-sca-deps.sarif
-          category: vexa-sca-deps
-
-      - name: Upload code security SARIF to GitHub Code Scanning
-        if: always() && hashFiles('vexa-sca-code.sarif') != ''
-        continue-on-error: true
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
-        with:
-          sarif_file: vexa-sca-code.sarif
-          category: vexa-sca-code
+          sarif_file: vexa-sca.sarif
+          category: vexa-sca
 
       - name: Archive scan reports & SBOM
         if: always()
@@ -107,7 +90,6 @@ jobs:
           if-no-files-found: ignore
           path: |
             vexa-sca-report.html
-            vexa-sca-deps.sarif
-            vexa-sca-code.sarif
+            vexa-sca.sarif
             vexa-sca-full.sarif
             vexa-sca-sbom.cdx.json

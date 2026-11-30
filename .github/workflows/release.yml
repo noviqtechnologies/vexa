@@ -66,6 +66,16 @@ jobs:
           VEXA_CREDENTIALS_PATH: ${{ runner.temp }}/vexa-test-credentials.json
         run: cargo test --workspace --all-targets --locked
 
+      - name: Security Gate — Fail release on Critical/High bugs (SCA, SAST, Secrets)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          cargo run --release --locked -p vexa-sca --bin vexa-sca -- ci . \
+            --sast \
+            --secrets \
+            --fail-on high \
+            --ignore-unfixed
+
   # ── 2. Cross-Platform Binary Build ────────────────────────────────────────
   build:
     name: Build (${{ matrix.npm_pkg }})

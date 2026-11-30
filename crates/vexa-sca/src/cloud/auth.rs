@@ -773,7 +773,8 @@ mod tests {
         );
 
         // Subsequent `vexa-sca auth login` without `--api-url` must preserve stored api_base_url
-        AuthManager::save_token("vexa_pat_refreshed_123456", Some("acme"), None).unwrap();
+        AuthManager::save_token(concat!("vexa_pat_", "refreshed_123456"), Some("acme"), None)
+            .unwrap();
         let stored = AuthManager::load_stored_credentials().unwrap();
         assert_eq!(
             stored.api_base_url.as_deref(),

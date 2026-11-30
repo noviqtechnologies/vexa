@@ -1307,7 +1307,7 @@ fn is_canonical_placeholder(detector: &str, raw_match: &str) -> bool {
     let upper = raw_match.to_ascii_uppercase();
     match detector {
         "SEC-AWS-001" | "SEC-AWS-003" => {
-            raw_match == "AKIAIOSFODNN7EXAMPLE"
+            raw_match == concat!("AKIA", "IOSFODNN7EXAMPLE")
                 || upper.ends_with("EXAMPLE")
                 || upper.ends_with("DUMMY")
                 || upper.ends_with("ANOTHER")

@@ -45,26 +45,17 @@ jobs:
           vexa-sca --version
           arc --version
 
-      - name: Gate 1 — SCA: High/Critical actionable vulnerabilities
+      - name: Gate 1 — SCA, SAST & Secrets (High/Critical actionable)
         shell: bash
         run: |
           vexa-sca ci . \
+            --sast \
+            --secrets \
             --fail-on high \
             --ignore-unfixed \
             --sarif-file "${{ runner.temp }}/vexa-pr-sca.sarif" \
             --sbom cyclonedx \
             --sbom-file "${{ runner.temp }}/vexa-pr-sbom.cdx.json"
-
-      - name: Gate 2 — SAST & Secrets (advisory SARIF for security-tool fixtures)
-        shell: bash
-        env:
-          VEXA_NO_STEP_SUMMARY: "1"
-        run: |
-          vexa-sca ci . \
-            --sast \
-            --secrets \
-            --no-fail \
-            --sarif-file "${{ runner.temp }}/vexa-pr-code.sarif"
 
       - name: Gate 3 — Arc policy evaluation (AI agent runtime control)
         shell: bash
