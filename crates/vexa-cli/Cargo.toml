@@ -1,0 +1,21 @@
+[package]
+name = "vexa-cli"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Vexa Security Platform CLI — Unified entrypoint for Software Composition Analysis (vexa sca), Agentic Runtime Control (vexa arc), and shared platform tools."
+
+[[bin]]
+name = "vexa"
+path = "src/main.rs"
+
+[dependencies]
+arc-cli = { path = "../arc-cli" }
+vexa-core = { workspace = true }
+vexa-sca = { workspace = true }
+clap = { workspace = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+
+[dev-dependencies]
+serde_json = { workspace = true }

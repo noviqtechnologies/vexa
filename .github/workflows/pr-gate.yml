@@ -27,28 +27,26 @@ jobs:
       - name: Fetch locked dependencies (warms registry for --locked)
         run: cargo fetch --locked
 
-      - name: Build vexa-sca & arc from PR source
+      - name: Build unified vexa binary from PR source
         id: build-binaries
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --locked --release -p vexa-sca --bin vexa-sca
-          cargo build --locked --release -p arc-cli  --bin arc
+          cargo build --locked --release -p vexa-cli --bin vexa
           mkdir -p "$HOME/.vexa-ci/bin"
-          cp target/release/vexa-sca "$HOME/.vexa-ci/bin/vexa-sca"
-          cp target/release/arc       "$HOME/.vexa-ci/bin/arc"
-          chmod +x "$HOME/.vexa-ci/bin/vexa-sca" "$HOME/.vexa-ci/bin/arc"
+          cp target/release/vexa "$HOME/.vexa-ci/bin/vexa"
+          chmod +x "$HOME/.vexa-ci/bin/vexa"
           echo "$HOME/.vexa-ci/bin" >> "$GITHUB_PATH"
 
-      - name: Verify binaries are accessible
+      - name: Verify binary is accessible
         run: |
-          vexa-sca --version
-          arc --version
+          vexa --version
+          vexa version
 
       - name: Gate 1 — SCA, SAST & Secrets (High/Critical actionable)
         shell: bash
         run: |
-          vexa-sca ci . \
+          vexa sca ci . \
             --sast \
             --secrets \
             --fail-on high \
@@ -57,14 +55,14 @@ jobs:
             --sbom cyclonedx \
             --sbom-file "${{ runner.temp }}/vexa-pr-sbom.cdx.json"
 
-      - name: Gate 3 — Arc policy evaluation (AI agent runtime control)
+      - name: Gate 3 — Arc policy & AI-asset evaluation (AI agent runtime control)
         shell: bash
         run: |
-          # Evaluate arc policies against the PR workspace.
-          # Non-zero exit only on policy violations at "high" severity.
-          arc policy eval . \
-            --fail-on high \
-            --output-json "${{ runner.temp }}/vexa-pr-policy.json" || true
+          # Evaluate arc policies and AI/MCP posture against the PR workspace.
+          vexa arc ci-report --path . \
+            --policy-test \
+            --fail-on-secrets false \
+            --json-out "${{ runner.temp }}/vexa-pr-policy.json"
 
       - name: Full advisory report (artifact only)
         if: always() && steps.build-binaries.outcome == 'success'
@@ -72,10 +70,10 @@ jobs:
         env:
           VEXA_NO_STEP_SUMMARY: "1"
         run: |
-          vexa-sca scan . \
+          vexa sca scan . \
             --no-fail \
             --markdown -o "${{ runner.temp }}/vexa-pr-report.md" || true
-          vexa-sca scan . \
+          vexa sca scan . \
             --no-fail \
             --json -o "${{ runner.temp }}/vexa-pr-report.json" || true
 

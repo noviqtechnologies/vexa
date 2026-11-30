@@ -136,10 +136,32 @@ pub fn quote_powershell(arg: &str) -> String {
     out
 }
 
+/// Returns `true` when `binary_path` points to the unified `vexa` (`vexa.exe`) CLI
+/// rather than the legacy standalone `arc` (`arc.exe`) binary.
+pub fn is_unified_vexa_binary(binary_path: &Path) -> bool {
+    binary_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("vexa"))
+}
+
+fn hook_subcommand_prefix(binary_path: &Path) -> &'static str {
+    if is_unified_vexa_binary(binary_path) {
+        "arc intercept hook"
+    } else {
+        "intercept hook"
+    }
+}
+
 /// Formats a hook command with proper shell quoting and argument escaping.
 pub fn format_hook_command(binary_path: &Path, host_arg: &str) -> String {
     let clean = clean_canonical_path(binary_path);
-    format!("\"{}\" intercept hook --host {}", clean.display(), host_arg)
+    format!(
+        "\"{}\" {} --host {}",
+        clean.display(),
+        hook_subcommand_prefix(&clean),
+        host_arg
+    )
 }
 
 /// Formats a POSIX shell hook command using single-quote escaping so metacharacters
@@ -147,8 +169,9 @@ pub fn format_hook_command(binary_path: &Path, host_arg: &str) -> String {
 pub fn format_posix_hook_command(binary_path: &Path, host_arg: &str) -> String {
     let clean = clean_canonical_path(binary_path);
     format!(
-        "{} intercept hook --host {}",
+        "{} {} --host {}",
         quote_posix_shell(&clean.to_string_lossy()),
+        hook_subcommand_prefix(&clean),
         host_arg
     )
 }
@@ -157,27 +180,36 @@ pub fn format_posix_hook_command(binary_path: &Path, host_arg: &str) -> String {
 pub fn format_powershell_hook_command(binary_path: &Path, host_arg: &str) -> String {
     let clean = clean_canonical_path(binary_path);
     format!(
-        "& {} intercept hook --host {}",
+        "& {} {} --host {}",
         quote_powershell(&clean.to_string_lossy()),
+        hook_subcommand_prefix(&clean),
         host_arg
     )
 }
 
-/// Returns true if the hook command string invokes the Arc hook entrypoint.
+/// Returns true if the hook command string invokes the Vexa Arc hook entrypoint.
 ///
-/// Handles bare invocations (`arc intercept hook`), quoted paths (`"/path/to/arc" intercept hook`),
-/// POSIX single-quoted paths (`'/path/to/arc' intercept hook`), PowerShell call operator
-/// (`& 'C:\path\arc.exe' intercept hook`), Windows `.exe` paths, and canonical paths with spaces.
+/// Handles both unified (`vexa arc intercept hook`, `"/path/to/vexa" arc intercept hook`)
+/// and legacy (`arc intercept hook`, `"/path/to/arc" intercept hook`) invocations,
+/// POSIX single-quoted paths, PowerShell call operator (`& 'C:\path\vexa.exe' arc intercept hook`),
+/// Windows `.exe` paths, and canonical paths with spaces.
 pub fn is_arc_command(cmd: &str) -> bool {
     if !cmd.contains("intercept hook") {
         return false;
     }
-    if let Some((exe_part, _)) = cmd.split_once("intercept hook") {
-        let mut trimmed = exe_part.trim();
+    if let Some((before_intercept, _)) = cmd.split_once("intercept hook") {
+        let mut trimmed = before_intercept.trim();
         if let Some(after_amp) = trimmed.strip_prefix('&') {
             trimmed = after_amp.trim();
         }
-        let unquoted = trimmed
+        // Unified CLI form: `<vexa_bin> arc intercept hook ...`
+        let is_unified_form = trimmed.ends_with(" arc") || trimmed.ends_with("\tarc");
+        let exe_part = if is_unified_form {
+            trimmed[..trimmed.len() - 3].trim()
+        } else {
+            trimmed
+        };
+        let unquoted = exe_part
             .trim_matches('"')
             .trim_matches('\'')
             .replace("''", "'")
@@ -185,8 +217,13 @@ pub fn is_arc_command(cmd: &str) -> bool {
         let exe_name = unquoted
             .split(['/', '\\'])
             .rfind(|s| !s.is_empty())
-            .unwrap_or(&unquoted);
-        exe_name == "arc" || exe_name == "arc.exe" || exe_name.starts_with("arc")
+            .unwrap_or(&unquoted)
+            .to_ascii_lowercase();
+        if is_unified_form {
+            exe_name == "vexa" || exe_name == "vexa.exe"
+        } else {
+            exe_name == "arc" || exe_name == "arc.exe" || exe_name.starts_with("arc")
+        }
     } else {
         false
     }
@@ -377,6 +414,22 @@ mod tests {
         assert!(is_arc_command(
             "'/Users/jane doe/arc' intercept hook --host github-copilot"
         ));
+        // Unified `vexa` CLI forms across Windows, macOS, Linux, POSIX, and PowerShell
+        assert!(is_arc_command("vexa arc intercept hook --host claude-code"));
+        assert!(is_arc_command(
+            "\"/usr/local/bin/vexa\" arc intercept hook --host claude-code"
+        ));
+        assert!(is_arc_command(
+            "\"C:\\Users\\Jane Doe\\AppData\\Local\\vexa\\bin\\vexa.exe\" arc intercept hook --host cursor"
+        ));
+        assert!(is_arc_command(
+            "& 'C:\\Users\\O''Brien\\vexa.exe' arc intercept hook --host github-copilot"
+        ));
+        assert!(is_arc_command(
+            "'/Users/jane doe/vexa' arc intercept hook --host github-copilot"
+        ));
+        assert!(!is_arc_command("vexa intercept hook --host cursor"));
+        assert!(!is_arc_command("other arc intercept hook --host cursor"));
     }
 
     #[test]
@@ -400,7 +453,22 @@ mod tests {
         let cmd = format_hook_command(p, "cursor");
         assert!(cmd.starts_with('"'));
         assert!(cmd.contains("intercept hook --host cursor"));
+        assert!(!cmd.contains("arc intercept hook"));
         assert!(is_arc_command(&cmd));
+
+        let vexa_win = Path::new(r"C:\Users\Jane Doe\AppData\Local\vexa\bin\vexa.exe");
+        let vcmd = format_hook_command(vexa_win, "cursor");
+        assert!(vcmd.contains("arc intercept hook --host cursor"));
+        assert!(is_arc_command(&vcmd));
+
+        let vexa_posix = Path::new("/Users/jane doe/.local/bin/vexa");
+        let pcmd = format_posix_hook_command(vexa_posix, "github-copilot");
+        assert!(pcmd.contains("arc intercept hook --host github-copilot"));
+        assert!(is_arc_command(&pcmd));
+
+        let pscmd = format_powershell_hook_command(vexa_win, "github-copilot");
+        assert!(pscmd.contains("arc intercept hook --host github-copilot"));
+        assert!(is_arc_command(&pscmd));
     }
 
     #[test]

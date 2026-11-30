@@ -64,6 +64,11 @@ impl OpenCodeAdapter {
     fn render_plugin_source(exe_path: &Path) -> std::io::Result<String> {
         let exe_json = serde_json::to_string(&exe_path.to_string_lossy().into_owned())
             .map_err(std::io::Error::other)?;
+        let args_json = if crate::host_config::is_unified_vexa_binary(exe_path) {
+            r#"["arc", "intercept", "hook", "--host", "opencode"]"#
+        } else {
+            r#"["intercept", "hook", "--host", "opencode"]"#
+        };
         Ok(format!(
             r#"{ARC_PLUGIN_MARKER}
 import {{ spawnSync }} from "node:child_process";
@@ -71,7 +76,7 @@ import {{ spawnSync }} from "node:child_process";
 const ARC_BIN = {exe_json};
 
 function runArcHook(payload) {{
-  const res = spawnSync(ARC_BIN, ["intercept", "hook", "--host", "opencode"], {{
+  const res = spawnSync(ARC_BIN, {args_json}, {{
     input: JSON.stringify(payload),
     encoding: "utf8",
     windowsHide: true,

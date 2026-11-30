@@ -2,7 +2,7 @@
 
 # Vexa Security Platform
 
-**Unified Rust security engine for Software Composition Analysis (`vexa-sca`) and AI Agent Runtime Control (`arc`).**
+**Unified Rust security CLI (`vexa`) for Software Composition Analysis (`vexa sca`) and AI Agent Runtime Control (`vexa arc`).**
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![CI](https://img.shields.io/github/actions/workflow/status/noviqtechnologies/vexa/ci.yml?branch=main&label=CI)](.github/workflows/ci.yml)
@@ -25,13 +25,14 @@
 
 ## Overview
 
-**Vexa** combines two complementary, local-first security CLIs built on a shared pure-Rust core ([`vexa-core`](crates/vexa-core)):
+**Vexa** unifies two complementary, local-first security engines under a single zero-dependency Rust binary (`vexa`) built on a shared pure-Rust core ([`vexa-core`](crates/vexa-core)):
 
-1. **Vexa SCA (`vexa-sca` / `vexa` / `sca`)** — Evidence-aware Software Composition Analysis, single-pass JS/TS and Python AST reachability, zero-code-sync SAST & secret detection, CycloneDX v1.6 / SPDX v2.3 SBOM + AI-BOM generation, container rootfs scanning, and a pre-install package manager firewall (`wrap`).
-2. **Vexa Arc (`arc`)** — Pre-execution AI coding agent guardrails across 9 host integrations, MCP schema pinning & tool-poisoning quarantine, Session Taint DAG, secret/DLP redaction, and disposable-worktree SCA remediation.
+1. **Vexa SCA (`vexa sca`)** — Evidence-aware Software Composition Analysis, single-pass JS/TS and Python AST reachability, zero-code-sync SAST & secret detection, CycloneDX v1.6 / SPDX v2.3 SBOM + AI-BOM generation, container rootfs scanning, and a pre-install package manager firewall (`vexa sca wrap`).
+2. **Vexa Arc (`vexa arc`)** — Pre-execution AI coding agent guardrails across 9 host integrations, MCP schema pinning & tool-poisoning quarantine, Session Taint DAG, secret/DLP redaction, and CI posture reporting.
+3. **Shared Platform Commands (`vexa auth`, `vexa mcp`, `vexa doctor`, `vexa usage`, `vexa db`, `vexa version`)** — Single credentials store, unified MCP stdio server, diagnostics, and offline `.vexadb` verification.
 
 > [!NOTE]
-> **Scope & Non-Goals:** Both CLIs are local-first Apache-2.0 tools. Vexa Arc mediates **explicitly configured paths** (host lifecycle hooks, `arc protect stdio`, and `arc mcp-server`) and is **not** a kernel-level EDR or network egress firewall. See [`docs/arc/community-release-scope.md`](docs/arc/community-release-scope.md) and [`docs/arc/product-tiers.md`](docs/arc/product-tiers.md).
+> **Scope & Non-Goals:** `vexa` is a local-first Apache-2.0 CLI. Vexa Arc mediates **explicitly configured paths** (host lifecycle hooks, `vexa arc protect stdio`, and `vexa mcp`) and is **not** a kernel-level EDR or network egress firewall. Legacy `vexa-sca` and `arc` commands remain available as deprecated forwarding shims during migration. See [`docs/arc/community-release-scope.md`](docs/arc/community-release-scope.md) and [`docs/arc/product-tiers.md`](docs/arc/product-tiers.md).
 
 ---
 
@@ -39,11 +40,14 @@
 
 ```text
 ┌───────────────────────────────────────────────────────────────────────────┐
-│                              CLI Binaries                                 │
-│         vexa-sca / vexa / sca                 arc                         │
-│           (crates/vexa-sca)              (crates/arc-cli)                 │
+│                         Unified CLI Binary: vexa                          │
+│                           (crates/vexa-cli)                               │
+│       vexa auth | mcp | doctor | usage | db | version                     │
+│             vexa sca <cmd>               vexa arc <cmd>                   │
 └───────────────────┬─────────────────────────────┬─────────────────────────┘
                     │                             │
+                    ▼                             ▼
+               crates/vexa-sca               crates/arc-cli
                     │         ┌───────────────────┴───────────────────┐
                     │         ▼                   ▼                   ▼
                     │   arc-hooks           arc-firewall        arc-policy-engine
@@ -64,8 +68,9 @@
 
 | Crate | Responsibility |
 | :--- | :--- |
+| [`vexa-cli`](crates/vexa-cli) | Unified `vexa` CLI binary (`vexa sca`, `vexa arc`, `vexa auth`, `vexa mcp`, `vexa doctor`, `vexa usage`, `vexa db`, `vexa version`). |
 | [`vexa-core`](crates/vexa-core) | Shared pure-Rust primitives: CVSS v3/v4, OpenSSF `MAL-*` classification, FS traversal guards, AI-BOM, `uv.lock`/`poetry.lock` parser, and single-pass JS/TS (`oxc_parser`) & Python (`rustpython-parser`) AST context analysis. |
-| [`vexa-sca`](crates/vexa-sca) | SCA scanner, lockfile & container parsers (APK/DPKG/Distroless), OSV/KEV/EPSS client, SAST, license auditing, same-major PR patcher, `.vexadb` Ed25519 verification, and CLI binaries. |
+| [`vexa-sca`](crates/vexa-sca) | SCA scanner, lockfile & container parsers (APK/DPKG/Distroless), OSV/KEV/EPSS client, SAST, license auditing, same-major PR patcher, and `.vexadb` Ed25519 verification. |
 | [`arc-core`](crates/arc-core) | Normalized action events, MCP risk profiling, and shared Arc types. |
 | [`arc-dlp`](crates/arc-dlp) | Secret scanning, PII/credential redaction, secure vault, and pure-Rust AST code-pattern verification. |
 | [`arc-discover`](crates/arc-discover) | Parallel `.gitignore`/`.arcignore`-aware AI workspace discovery (MCP servers, agent skills, model assets, CycloneDX v1.6 export). |
@@ -73,7 +78,7 @@
 | [`arc-policy-engine`](crates/arc-policy-engine) | Deterministic policy evaluation, Ed25519-signed org policy bundles, Session Taint DAG, and OS human-approval modals. |
 | [`arc-firewall`](crates/arc-firewall) | Package firewall (OpenSSF `MAL-*`, slopsquatting, OSV, npm Sigstore / PyPI PEP 740) and scoped disposable-worktree SCA remediation. |
 | [`arc-hooks`](crates/arc-hooks) | Cross-platform IDE/agent hook adapters (Claude Code, Cursor, Codex CLI, Gemini CLI, Windsurf, Copilot, Cline, Kiro, OpenCode) and MCP stdio/HTTP broker. |
-| [`arc-cli`](crates/arc-cli) | `arc` CLI binary (`init`, `audit`, `ci-report`, `shield`, `protect`, `sca`, `mcp-server`, `auth`). |
+| [`arc-cli`](crates/arc-cli) | Arc CLI command library & legacy `arc` compatibility wrapper (`init`, `setup`, `audit`, `ci-report`, `shield`, `protect`, `policy`, `host`, `intercept`). |
 
 ---
 
@@ -106,24 +111,29 @@
 git clone https://github.com/noviqtechnologies/vexa.git
 cd vexa
 
-cargo build --release -p vexa-sca --bin vexa-sca
-cargo build --release -p arc-cli --bin arc
+cargo build --release -p vexa-cli --bin vexa
 ```
 
 ### Common Workflows
 
 ```bash
+# Authenticate once for both SCA & Arc
+target/release/vexa auth login
+
 # Vexa SCA: scan a repository and generate a standalone offline HTML report
-target/release/vexa-sca scan --html-file sca-report.html
+target/release/vexa sca scan --html-file sca-report.html
 
 # Vexa SCA: gate a package install before execution
-target/release/vexa-sca wrap npm install lodash
+target/release/vexa sca wrap npm install lodash
 
 # Vexa Arc: audit workspace AI assets, secrets, and MCP configs
-target/release/arc audit
+target/release/vexa arc audit
 
 # Vexa Arc: generate unified CI posture report
-target/release/arc ci-report --fail-on high
+target/release/vexa arc ci-report --fail-on high
+
+# Unified MCP server for Cursor / Claude Code / Copilot
+target/release/vexa mcp
 ```
 
 ---

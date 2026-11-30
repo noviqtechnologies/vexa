@@ -36,25 +36,25 @@ jobs:
       - name: Fetch locked dependencies (warms registry for --locked)
         run: cargo fetch --locked
 
-      - name: Build vexa-sca from workspace (always, incremental via cache)
+      - name: Build unified vexa binary from workspace (always, incremental via cache)
         id: build-vexa-sca
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --locked --release -p vexa-sca --bin vexa-sca
+          cargo build --locked --release -p vexa-cli --bin vexa
           # Install into a stable location that persists for all subsequent steps
           mkdir -p "$HOME/.vexa-ci/bin"
-          cp target/release/vexa-sca "$HOME/.vexa-ci/bin/vexa-sca"
-          chmod +x "$HOME/.vexa-ci/bin/vexa-sca"
+          cp target/release/vexa "$HOME/.vexa-ci/bin/vexa"
+          chmod +x "$HOME/.vexa-ci/bin/vexa"
           echo "$HOME/.vexa-ci/bin" >> "$GITHUB_PATH"
 
-      - name: Verify vexa-sca binary is accessible
-        run: vexa-sca --version
+      - name: Verify vexa binary is accessible
+        run: vexa --version
 
       - name: Security Gate — SCA, Supply-Chain, Licenses, SAST & Secrets (fail on High/Critical)
         shell: bash
         run: |
-          vexa-sca ci . \
+          vexa sca ci . \
             --sast \
             --secrets \
             --fail-on high \
@@ -69,7 +69,7 @@ jobs:
         env:
           VEXA_NO_STEP_SUMMARY: "1"
         run: |
-          vexa-sca scan . \
+          vexa sca scan . \
             --no-fail \
             --html-file vexa-sca-report.html \
             --sarif-file vexa-sca-full.sarif

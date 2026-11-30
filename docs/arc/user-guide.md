@@ -1,4 +1,7 @@
-# Vexa Arc User Guide
+# Vexa Arc User Guide (`vexa arc`)
+
+> [!NOTE]
+> **Unified CLI:** Vexa Arc is now part of the unified `vexa` CLI (`vexa arc <command>`), with shared platform commands at the root (`vexa auth`, `vexa mcp`, `vexa doctor`, `vexa version`). The legacy `arc` command remains available as a deprecated forwarding shim during migration, and newly installed IDE hooks use `vexa arc intercept hook --host <host>`.
 
 Welcome to the **Vexa Arc (Agentic Runtime Control)** User Guide. This document provides step-by-step instructions for configuring, operating, and integrating Vexa Arc on developer workstations and in CI/CD environments.
 

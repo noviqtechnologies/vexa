@@ -524,8 +524,8 @@ fn format_setup_summary(
     }
 
     out.push_str("\nNext steps:\n");
-    out.push_str("  • Run `arc audit` for full AI asset & MCP risk details\n");
-    out.push_str("  • Run `arc sca audit` to check dependencies for vulnerabilities\n");
+    out.push_str("  • Run `vexa arc audit` for full AI asset & MCP risk details\n");
+    out.push_str("  • Run `vexa sca scan` to check dependencies for vulnerabilities\n");
     out.push_str("=======================================================\n");
     out
 }
@@ -611,10 +611,11 @@ mod tests {
         assert!(out.contains("VEXA ARC SETUP COMPLETE"));
         assert!(out.contains("signed organization policy (seq #2)"));
         assert!(out.contains("3 finding(s) (scanned 150 files in 42 ms)"));
-        assert!(out.contains("Run `arc audit`"));
+        assert!(out.contains("Run `vexa arc audit`"));
+        assert!(out.contains("Run `vexa sca scan`"));
         assert!(
-            !out.contains("Run `arc setup`"),
-            "arc setup output must not tell the user to run arc setup again"
+            !out.contains("Run `arc setup`") && !out.contains("Run `vexa arc setup`"),
+            "setup output must not tell the user to run setup again"
         );
     }
 

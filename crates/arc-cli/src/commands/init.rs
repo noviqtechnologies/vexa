@@ -645,10 +645,10 @@ pub fn run_init(path: &Path, host: &str, audit_mode: bool, json: bool) -> bool {
         println!("[WARN] {w}");
     }
     println!("\nNext steps:");
-    println!("  • Run `arc audit` for full AI asset & MCP risk details");
-    println!("  • Run `arc sca audit` to check dependencies for vulnerabilities");
-    println!("  • Run `arc ci-report --sca` for unified SCA + SAST + Secrets + AI CI gate");
-    println!("  • Run `arc setup` to connect to Vexa Cloud via browser approval (pass `--api-url <URL>` for dev/self-hosted, or `--token <PAT>` for CI/headless)");
+    println!("  • Run `vexa arc audit` for full AI asset & MCP risk details");
+    println!("  • Run `vexa sca scan` to check dependencies for vulnerabilities");
+    println!("  • Run `vexa arc ci-report --sca` for unified SCA + SAST + Secrets + AI CI gate");
+    println!("  • Run `vexa arc setup` to connect to Vexa Cloud via browser approval (pass `--api-url <URL>` for dev/self-hosted, or `--token <PAT>` for CI/headless)");
     println!("=======================================================\n");
 
     true

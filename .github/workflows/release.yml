@@ -37,7 +37,7 @@ jobs:
       - name: Fetch locked dependencies (warms registry for --locked)
         run: cargo fetch --locked
 
-      - name: Verify tag, Cargo.toml, and npm/vexa/package.json version alignment
+      - name: Verify tag, Cargo.toml, workspace crates, and npm/vexa/package.json version alignment
         shell: bash
         env:
           REF_TYPE: ${{ github.ref_type }}
@@ -49,11 +49,20 @@ jobs:
             echo "::error::Version mismatch: Cargo.toml ($CARGO_VER) != npm/vexa/package.json ($NPM_VER)"
             exit 1
           fi
+          for manifest in crates/*/Cargo.toml; do
+            if grep -q '^version = ' "$manifest"; then
+              CRATE_VER=$(grep -m 1 '^version = ' "$manifest" | cut -d '"' -f 2)
+              if [ "$CRATE_VER" != "$CARGO_VER" ]; then
+                echo "::error::Version mismatch in $manifest ($CRATE_VER) != workspace ($CARGO_VER) — use version.workspace = true"
+                exit 1
+              fi
+            fi
+          done
           if [ "$REF_TYPE" = "tag" ] && [ "$REF_NAME" != "v$CARGO_VER" ]; then
             echo "::error::Tag mismatch: pushed tag ($REF_NAME) != v$CARGO_VER"
             exit 1
           fi
-          echo "Version aligned: $CARGO_VER ✓"
+          echo "Version aligned across workspace and npm: $CARGO_VER ✓"
 
       - name: Format check
         run: cargo fmt --all -- --check
@@ -70,7 +79,7 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         shell: bash
         run: |
-          cargo run --release --locked -p vexa-sca --bin vexa-sca -- ci . \
+          cargo run --release --locked -p vexa-cli --bin vexa -- sca ci . \
             --sast \
             --secrets \
             --fail-on high \
@@ -155,30 +164,20 @@ jobs:
         if: matrix.use_cross
         run: cargo install cross --version 0.2.5 --locked
 
-      - name: Build vexa-sca binary
+      - name: Build unified vexa binary
         shell: bash
         run: |
           if [ "${{ matrix.use_cross }}" = "true" ]; then
-            cross build --release --locked --target ${{ matrix.target }} -p vexa-sca --bin vexa-sca
+            cross build --release --locked --target ${{ matrix.target }} -p vexa-cli --bin vexa
           else
-            cargo build --release --locked --target ${{ matrix.target }} -p vexa-sca --bin vexa-sca
-          fi
-
-      - name: Build arc binary
-        shell: bash
-        run: |
-          if [ "${{ matrix.use_cross }}" = "true" ]; then
-            cross build --release --locked --target ${{ matrix.target }} -p arc-cli --bin arc
-          else
-            cargo build --release --locked --target ${{ matrix.target }} -p arc-cli --bin arc
+            cargo build --release --locked --target ${{ matrix.target }} -p vexa-cli --bin vexa
           fi
 
       - name: Prepare release directory
         shell: bash
         run: |
           mkdir -p release/bin
-          cp target/${{ matrix.target }}/release/vexa-sca${{ matrix.ext }} release/bin/
-          cp target/${{ matrix.target }}/release/arc${{ matrix.ext }} release/bin/
+          cp target/${{ matrix.target }}/release/vexa${{ matrix.ext }} release/bin/
           cp README.md release/
 
       - name: Create zip (Unix)
@@ -204,8 +203,7 @@ jobs:
         with:
           name: bin-${{ matrix.npm_pkg }}
           path: |
-            target/${{ matrix.target }}/release/vexa-sca${{ matrix.ext }}
-            target/${{ matrix.target }}/release/arc${{ matrix.ext }}
+            target/${{ matrix.target }}/release/vexa${{ matrix.ext }}
 
   # ── 3. Create GitHub Release with SBOM, checksums, Cosign & attestation ───
   release:
@@ -394,19 +392,24 @@ jobs:
           name: bin-${{ env.NPM_PKG }}
           path: npm/vexa/node_modules/@vexasec/vexa-${{ env.NPM_PKG }}/bin
 
-      - name: Verify release binaries via npm launcher
+      - name: Verify release binary via npm launcher (primary + legacy shims)
         shell: bash
         env:
           VEXA_VERSION: ${{ env.RAW_VERSION }}
+          VEXA_NO_DEPRECATION: "1"
         run: |
           chmod +x "npm/vexa/node_modules/@vexasec/vexa-${NPM_PKG}/bin/"*
 
+          OUT0="$(node npm/vexa/bin/vexa.js --version)"
+          echo "Launcher run (vexa): $OUT0"
+          echo "$OUT0" | grep -F "$VEXA_VERSION"
+
           OUT1="$(node npm/vexa/bin/vexa-sca.js --version)"
-          echo "Launcher run (vexa-sca): $OUT1"
-          echo "$OUT1" | grep -qE '[0-9]+\.[0-9]+\.[0-9]+'
+          echo "Launcher run (vexa-sca shim): $OUT1"
+          echo "$OUT1" | grep -F "$VEXA_VERSION"
 
           OUT2="$(node npm/vexa/bin/arc.js --version)"
-          echo "Launcher run (arc): $OUT2"
+          echo "Launcher run (arc shim): $OUT2"
           echo "$OUT2" | grep -F "$VEXA_VERSION"
 
           rm -rf npm/vexa/node_modules
@@ -469,14 +472,13 @@ jobs:
             fi
 
             mkdir -p "$dir/bin"
-            if [ -f "$dir/vexa-sca${ext}" ]; then mv "$dir/vexa-sca${ext}" "$dir/bin/"; fi
-            if [ -f "$dir/arc${ext}" ]; then mv "$dir/arc${ext}" "$dir/bin/"; fi
+            if [ -f "$dir/vexa${ext}" ]; then mv "$dir/vexa${ext}" "$dir/bin/"; fi
 
-            if [ ! -s "$dir/bin/vexa-sca${ext}" ] || [ ! -s "$dir/bin/arc${ext}" ]; then
-              echo "::error::Missing or empty binary in $dir/bin/ for ${pkg}"
+            if [ ! -s "$dir/bin/vexa${ext}" ]; then
+              echo "::error::Missing or empty binary in $dir/bin/vexa${ext} for ${pkg}"
               exit 1
             fi
-            chmod +x "$dir/bin/vexa-sca${ext}" "$dir/bin/arc${ext}"
+            chmod +x "$dir/bin/vexa${ext}"
 
             PKG_NAME="@vexasec/vexa-$pkg"
 

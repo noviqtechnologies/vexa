@@ -1,3 +1,3 @@
 #!/usr/bin/env node
 "use strict";
-require("./run").runBinary("vexa-sca");
+require("./run").runVexa("sca", "vexa-sca");

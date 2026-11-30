@@ -830,7 +830,8 @@ pub enum Commands {
         no_fail: bool,
     },
 
-    /// Display scan volume quota and plan usage details
+    /// Display scan volume quota and plan usage details (canonical: `vexa usage`)
+    #[command(hide = true)]
     Usage {
         /// Output report in JSON format
         #[arg(long)]
@@ -847,7 +848,8 @@ pub enum Commands {
         args: Vec<String>,
     },
 
-    /// Launch Model Context Protocol (MCP) JSON-RPC server over stdin/stdout for Cursor, Claude Code, and Copilot
+    /// Launch Model Context Protocol (MCP) JSON-RPC server over stdin/stdout (canonical: `vexa mcp`)
+    #[command(hide = true)]
     Mcp,
 
     /// Explain a finding (by id, CVE, alias, or fingerprint): severity, KEV/EPSS, CWE/OWASP, reachability, dependency paths, and fix
@@ -891,13 +893,15 @@ pub enum Commands {
         json: bool,
     },
 
-    /// Manage Vexa SCA Cloud authentication and API tokens
+    /// Manage Vexa Cloud authentication and API tokens (canonical: `vexa auth`)
+    #[command(hide = true)]
     Auth {
         #[command(subcommand)]
         command: AuthCommands,
     },
 
-    /// Manage and verify offline advisory database bundles (.vexadb)
+    /// Manage and verify offline advisory database bundles (.vexadb) (canonical: `vexa db`)
+    #[command(hide = true)]
     Db {
         #[command(subcommand)]
         command: DbCommands,
@@ -955,11 +959,15 @@ pub async fn run() {
             raw_args
         };
     let cli = Cli::parse_from(normalized_args);
-    if let Some(dir) = cli.cache_dir {
+    execute(cli.command, cli.cache_dir).await;
+}
+
+pub async fn execute(command: Commands, cache_dir: Option<PathBuf>) {
+    if let Some(dir) = cache_dir {
         crate::scanner::paths::set_cache_dir_override(Some(dir));
     }
 
-    match cli.command {
+    match command {
         Commands::Licenses {
             path,
             all,

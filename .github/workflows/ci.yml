@@ -33,7 +33,7 @@ jobs:
       - name: Fetch locked dependencies (warms registry for --locked)
         run: cargo fetch --locked
 
-      - name: Verify Cargo.toml and npm/vexa/package.json version alignment
+      - name: Verify Cargo.toml, workspace crates, and npm/vexa/package.json version alignment
         shell: bash
         run: |
           CARGO_VER=$(grep -m 1 '^version = ' Cargo.toml | cut -d '"' -f 2)
@@ -42,7 +42,16 @@ jobs:
             echo "::error::Version mismatch: Cargo.toml ($CARGO_VER) != npm/vexa/package.json ($NPM_VER)"
             exit 1
           fi
-          echo "Version aligned: $CARGO_VER ✓"
+          for manifest in crates/*/Cargo.toml; do
+            if grep -q '^version = ' "$manifest"; then
+              CRATE_VER=$(grep -m 1 '^version = ' "$manifest" | cut -d '"' -f 2)
+              if [ "$CRATE_VER" != "$CARGO_VER" ]; then
+                echo "::error::Version mismatch in $manifest ($CRATE_VER) != workspace ($CARGO_VER) — use version.workspace = true"
+                exit 1
+              fi
+            fi
+          done
+          echo "Version aligned across workspace and npm: $CARGO_VER ✓"
 
       - name: Format check
         run: cargo fmt --all -- --check
@@ -137,9 +146,10 @@ jobs:
       - name: Check forbid(unsafe_code) on pure crates
         run: |
           # Pure crates (no libc/WinAPI): must use #![forbid(unsafe_code)]
-          FORBID_CRATES="crates/vexa-core crates/vexa-sca crates/arc-core crates/arc-dlp crates/arc-discover crates/arc-telemetry"
+          FORBID_CRATES="crates/vexa-core crates/vexa-sca crates/vexa-cli crates/arc-core crates/arc-dlp crates/arc-discover crates/arc-telemetry"
           for crate_dir in $FORBID_CRATES; do
             src="$crate_dir/src/lib.rs"
+            [ ! -f "$src" ] && src="$crate_dir/src/main.rs"
             if [ -f "$src" ] && ! grep -q '#!\[forbid(unsafe_code)\]' "$src"; then
               echo "MISSING #![forbid(unsafe_code)] in $src — pure crates must forbid unsafe"
               exit 1

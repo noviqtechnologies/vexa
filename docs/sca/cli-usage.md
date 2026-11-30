@@ -1,10 +1,13 @@
-# Vexa SCA CLI Usage Guide (v2.0 / GA v1.3.7+)
+# Vexa SCA CLI Usage Guide (`vexa sca`)
+
+> [!NOTE]
+> **Unified CLI:** All Vexa SCA commands are now invoked via `vexa sca <command>` (with shared platform commands at the root: `vexa auth`, `vexa mcp`, `vexa db`, `vexa usage`, `vexa doctor`, `vexa version`). The legacy `vexa-sca` command remains available as a deprecated forwarding shim during migration.
 
 ## Status & Operational Readiness
 
 Vexa SCA is **Generally Available (GA)** for Tier 1 ecosystems (Node.js / JavaScript / TypeScript: `package-lock.json` v2/v3, `npm-shrinkwrap.json`, `pnpm-lock.yaml` v5/v6/v9). Other ecosystems (Python, Java Maven, Go, Cargo, Yarn, Container OS) are provided under Tier 2 (Experimental) preview.
 
-Vexa SCA provides a deterministic, zero-external-dependency CLI engine for local developer triage (`vexa-sca scan`), automated CI enforcement (`vexa-sca ci`), dependency remediation proposals (`vexa-sca fix`), license auditing (`vexa-sca licenses`), SBOM generation (`--sbom cyclonedx|spdx`), pre-installation package security firewall (`vexa-sca wrap`), and an MCP server for AI coding assistants (`vexa-sca mcp`).
+Vexa SCA provides a deterministic, zero-external-dependency CLI engine for local developer triage (`vexa sca scan`), automated CI enforcement (`vexa sca ci`), dependency remediation proposals (`vexa sca fix`), license auditing (`vexa sca licenses`), SBOM generation (`--sbom cyclonedx|spdx`), pre-installation package security firewall (`vexa sca wrap`), and a unified MCP server for AI coding assistants (`vexa mcp`).
 
 ### Core Operational Principles
 - **Verdict Integrity:** The analyzer emits heuristic **Repository Usage Signals** based on static AST parsing via a single-pass `WorkspaceAstIndex`. It assists developers in prioritizing actionable items without unsafely suppressing unproven findings. Quality gates evaluate the complete unsuppressed vulnerability set.
@@ -29,7 +32,7 @@ Vexa SCA provides a deterministic, zero-external-dependency CLI engine for local
 Run a basic scan from the project root:
 
 ```sh
-vexa-sca scan
+vexa sca scan
 ```
 
 A successful parse is not proof that every manifest, workspace importer, lockfile edge, or source construct was covered. Review diagnostics, identified manifests, dependency counts, and the completeness status before interpreting findings.
