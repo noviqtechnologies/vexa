@@ -1,38 +1,189 @@
 <div align="center">
 
-# Vexa Security Platform
+# Vexa
 
-**Unified Rust security CLI (`vexa`) for Software Composition Analysis (`vexa sca`) and AI Agent Runtime Control (`vexa arc`).**
+**One native Rust CLI for Supply-Chain Security (`vexa sca`) and AI Agent Runtime Control (`vexa arc`).**
+
+Evidence-aware SCA, real AST reachability, pre-install package firewall, secret & SAST scanning, and pre-execution guardrails for AI coding agents and MCP servers — in a single zero-dependency binary.
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![CI](https://img.shields.io/github/actions/workflow/status/noviqtechnologies/vexa/ci.yml?branch=main&label=CI)](.github/workflows/ci.yml)
-[![Rust](https://img.shields.io/badge/Rust-2021%20Edition-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![Platforms](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-brightgreen.svg)](#installation--quick-start)
-[![Tests](https://img.shields.io/badge/Tests-524%20Passing-success.svg)](#development--testing)
-[![Website](https://img.shields.io/badge/Website-vexasec.io-blue.svg)](https://vexasec.io)
+[![npm](https://img.shields.io/npm/v/@vexasec/vexa?color=cb3837&label=npm)](https://www.npmjs.com/package/@vexasec/vexa)
+[![GitHub Release](https://img.shields.io/github/v/release/noviqtechnologies/vexa?label=release)](https://github.com/noviqtechnologies/vexa/releases)
+[![Platforms](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-brightgreen.svg)](#installation)
 
+[Installation](#installation) •
+[Quick Start](#quick-start) •
+[Why Vexa](#why-vexa) •
+[Command Reference](#command-reference) •
+[CI/CD](#cicd-integration) •
 [Architecture](#architecture) •
-[Capabilities](#capabilities) •
-[Quick Start](#installation--quick-start) •
-[Configuration](#configuration--environment-variables) •
 [Security Model](#security--privacy-model) •
-[Documentation](#documentation) •
-[Contributing](#contributing)
+[Docs](#documentation)
 
 </div>
 
 ---
 
-## Overview
+## Installation
 
-**Vexa** unifies two complementary, local-first security engines under a single zero-dependency Rust binary (`vexa`) built on a shared pure-Rust core ([`vexa-core`](crates/vexa-core)):
+### npm (Recommended — Linux, macOS, Windows)
 
-1. **Vexa SCA (`vexa sca`)** — Evidence-aware Software Composition Analysis, single-pass JS/TS and Python AST reachability, zero-code-sync SAST & secret detection, CycloneDX v1.6 / SPDX v2.3 SBOM + AI-BOM generation, container rootfs scanning, and a pre-install package manager firewall (`vexa sca wrap`).
-2. **Vexa Arc (`vexa arc`)** — Pre-execution AI coding agent guardrails across 9 host integrations, MCP schema pinning & tool-poisoning quarantine, Session Taint DAG, secret/DLP redaction, and CI posture reporting.
-3. **Shared Platform Commands (`vexa auth`, `vexa mcp`, `vexa doctor`, `vexa usage`, `vexa db`, `vexa version`)** — Single credentials store, unified MCP stdio server, diagnostics, and offline `.vexadb` verification.
+Prebuilt native binaries distributed via platform-specific `optionalDependencies` (`linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`, `win32-x64`). **Zero `postinstall` scripts** — safe with `npm ci --ignore-scripts` (requires Node.js `>= 18`).
 
-> [!NOTE]
-> **Scope & Non-Goals:** `vexa` is a local-first Apache-2.0 CLI. Vexa Arc mediates **explicitly configured paths** (host lifecycle hooks, `vexa arc protect stdio`, and `vexa mcp`) and is **not** a kernel-level EDR or network egress firewall. Legacy `vexa-sca` and `arc` commands remain available as deprecated forwarding shims during migration. See [`docs/arc/community-release-scope.md`](docs/arc/community-release-scope.md) and [`docs/arc/product-tiers.md`](docs/arc/product-tiers.md).
+```bash
+# Install globally
+npm install -g @vexasec/vexa@latest
+vexa --version
+
+# Or run directly without installing
+npx @vexasec/vexa@latest sca scan
+npx @vexasec/vexa@latest arc audit
+```
+
+<details>
+<summary>Upgrading from legacy <code>@vexasec/sca</code> or <code>@vexasec/arc</code>?</summary>
+
+Remove the legacy standalone packages first so npm does not hit `EEXIST` on global shims:
+
+```bash
+npm uninstall -g @vexasec/sca @vexasec/arc
+npm install -g @vexasec/vexa@latest
+```
+
+</details>
+
+### Standalone Binary Installer (SHA-256 + Cosign Verified)
+
+**macOS & Linux:**
+```bash
+curl -fsSL https://vexasec.io/install/install.sh | sh
+```
+
+**Windows (PowerShell):**
+```powershell
+irm https://vexasec.io/install/install.ps1 | iex
+```
+
+### Build from Source (Rust `>= 1.78`)
+
+```bash
+git clone https://github.com/noviqtechnologies/vexa.git
+cd vexa
+cargo build --release -p vexa-cli --bin vexa
+./target/release/vexa --version
+```
+
+---
+
+## Quick Start
+
+```bash
+# 1. Scan dependencies with AST reachability + generate an offline HTML report
+vexa sca scan --html-file sca-report.html
+
+# 2. Gate a package install before it runs (blocks malware, slopsquatting & critical CVEs)
+vexa sca wrap npm install lodash
+
+# 3. Audit workspace AI assets, MCP configs, and leaked secrets
+vexa arc audit
+
+# 4. Protect your project & install IDE hooks (Claude Code, Cursor, Copilot, etc.)
+vexa arc init
+
+# 5. Launch the unified MCP server for AI coding assistants
+vexa mcp
+```
+
+---
+
+## Why Vexa
+
+| Challenge | How Vexa Solves It |
+| :--- | :--- |
+| **Noisy SCA alerts** | Real single-pass AST reachability (`oxc_parser` for JS/TS, `rustpython-parser` for Python) with **positive-proof `UNREACHABLE`** verdicts — any ambiguity conservatively stays `UNKNOWN` (no false-safe suppression). |
+| **Malicious & hallucinated packages** | Zero-shell pre-install firewall (`vexa sca wrap`) checks OpenSSF `MAL-*` malware advisories, slopsquatting heuristics, OSV, and provenance before `npm`, `pnpm`, `yarn`, `bun`, `pip`, `uv`, or `cargo` executes. |
+| **Uncontrolled AI coding agents & MCP** | Millisecond native pre-execution hooks across **9 AI coding hosts** enforce secret/DLP blocking (`ARC-DLP-001`), RFC 8785 JCS MCP schema pinning, tool-poisoning quarantine (`ARC-MCP-POISON-001`), and Session Taint DAG tracking. |
+| **Flaky CI security gates** | Deterministic exit-code contract (`0` pass, `1` gate failure, `2` config error, `3` incomplete data / advisory outage) so CI fails closed instead of silently passing on network errors. |
+| **Zero-code cloud privacy** | Local-first by default. Optional Vexa Cloud sync (`VexaFactsPayload` v2) transmits structured findings and SBOM/AI-BOM metadata — never raw source code, prompts, or unredacted secrets. |
+
+---
+
+## Command Reference
+
+Vexa uses a 3-tier CLI layout designed for clarity and multi-product growth:
+
+### Shared Platform Commands (`vexa <command>`)
+
+| Command | Purpose |
+| :--- | :--- |
+| `vexa auth <login\|status\|logout>` | Manage Vexa Cloud authentication (`~/.vexa/credentials.json`) |
+| `vexa mcp` | Launch unified stdio MCP server (`scan_secrets`, `check_package`, `sca_audit`, `audit_ai_assets`) |
+| `vexa doctor [--json] [--metrics]` | Diagnose installation, IDE hooks, policies, and storage health |
+| `vexa usage [--json]` | Display scan volume quota and plan usage |
+| `vexa db verify --offline-db <file>` | Verify Ed25519 signature of an offline `.vexadb` advisory bundle |
+| `vexa version` | Display unified platform and engine versions |
+
+### Vexa SCA (`vexa sca <command>`)
+
+| Command | Purpose |
+| :--- | :--- |
+| `vexa sca scan [path]` | Scan dependencies, licenses, SAST, and secrets (JSON, SARIF, Markdown, HTML, CycloneDX/SPDX SBOM) |
+| `vexa sca ci [path]` | Fail-closed CI/CD gate profile (exits `3` on incomplete data or advisory outage) |
+| `vexa sca wrap <pm> <args...>` | Pre-install package manager firewall (`npm`, `pnpm`, `yarn`, `bun`, `pip`, `uv`, `cargo`) |
+| `vexa sca fix` | Same-major lockfile remediation with byte-for-byte rollback on install failure |
+| `vexa sca licenses` | Audit open-source licenses and copyleft risk |
+| `vexa sca container <target>` | Scan container `.tar`/`.tar.gz`, rootfs, or Dockerfile (Alpine APK, Debian DPKG, Distroless) |
+| `vexa sca score <pkg>` | Package health & supply-chain risk scorecard (0–100) |
+| `vexa sca diff <base> [head]` | Show only newly introduced findings between two git refs |
+| `vexa sca explain <id>` | Explain severity, KEV/EPSS, CWE/OWASP, reachability, and fix for a finding |
+| `vexa sca graph` / `test` / `init` | Visualize dependency graph, test a single `pkg@version`, or scaffold GitHub Actions workflow |
+
+### Vexa Arc (`vexa arc <command>`)
+
+| Command | Purpose |
+| :--- | :--- |
+| `vexa arc setup` | One-command workstation onboarding (Device Flow login, IDE hooks, signed policy sync) |
+| `vexa arc init` | Project onboarding: create `.arc/policy.json`, install IDE hooks, and run baseline audit |
+| `vexa arc audit [--workstation]` | Zero-touch AI & MCP asset discovery across repos and developer workstations |
+| `vexa arc bom` | Export CycloneDX v1.6 AI-BOM |
+| `vexa arc scan-secrets` | Scan files, directories, or stdin for leaked credentials with optional redaction |
+| `vexa arc shield` | Evaluate packages for AI slopsquatting / hallucination and advisories |
+| `vexa arc protect` | Fail-closed MCP stdio / HTTP runtime proxy with process containment |
+| `vexa arc host` / `intercept` | Manage and execute pre-execution hooks across 9 AI coding hosts |
+| `vexa arc policy` / `allow` | Sync Ed25519-signed org policies, run policy tests/simulations, and manage scoped allowlists |
+| `vexa arc ci-report` | Generate consolidated PR/CI security report (AI-BOM + secrets + policy + optional SCA) |
+| `vexa arc session` / `trace` / `test` | Inspect Session Taint DAGs, trace causal decision evidence, and run adversarial fixtures |
+
+> **Backward Compatibility:** Legacy `vexa-sca` and `arc` commands remain available as deprecated forwarding shims during migration.
+
+---
+
+## Supported Ecosystems & AI Coding Hosts
+
+- **Dependency & Container Ecosystems:** Node.js (`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`), Python (`uv.lock`, `poetry.lock`, `requirements.txt`), Rust (`Cargo.lock`), Go (`go.sum`), Java Maven (`pom.xml`), and Container OS (Alpine APK, Debian/Ubuntu DPKG, Distroless).
+- **AI Coding Hosts (`vexa arc host`):** Claude Code, Cursor, Codex CLI, Gemini CLI, Windsurf, GitHub Copilot, Cline, AWS Kiro, and OpenCode.
+
+---
+
+## CI/CD Integration
+
+Run a fail-closed SCA + SAST + Secrets + SBOM gate in GitHub Actions:
+
+```yaml
+- name: Vexa Security Gate
+  run: |
+    npx --yes @vexasec/vexa@latest sca ci . \
+      --sast \
+      --secrets \
+      --fail-on high \
+      --ignore-unfixed \
+      --sarif-file vexa-sca.sarif \
+      --sbom cyclonedx \
+      --sbom-file sbom.cdx.json
+```
+
+See [docs/sca/cicd-integration.md](docs/sca/cicd-integration.md) for GitLab CI, Azure DevOps, Bitbucket Pipelines, and SARIF upload examples.
 
 ---
 
@@ -64,77 +215,24 @@
                          Vexa Cloud (api.vexasec.io/v1)
 ```
 
-### Workspace Crates
+<details>
+<summary>Workspace Crates (11 crates)</summary>
 
 | Crate | Responsibility |
 | :--- | :--- |
-| [`vexa-cli`](crates/vexa-cli) | Unified `vexa` CLI binary (`vexa sca`, `vexa arc`, `vexa auth`, `vexa mcp`, `vexa doctor`, `vexa usage`, `vexa db`, `vexa version`). |
-| [`vexa-core`](crates/vexa-core) | Shared pure-Rust primitives: CVSS v3/v4, OpenSSF `MAL-*` classification, FS traversal guards, AI-BOM, `uv.lock`/`poetry.lock` parser, and single-pass JS/TS (`oxc_parser`) & Python (`rustpython-parser`) AST context analysis. |
-| [`vexa-sca`](crates/vexa-sca) | SCA scanner, lockfile & container parsers (APK/DPKG/Distroless), OSV/KEV/EPSS client, SAST, license auditing, same-major PR patcher, and `.vexadb` Ed25519 verification. |
-| [`arc-core`](crates/arc-core) | Normalized action events, MCP risk profiling, and shared Arc types. |
-| [`arc-dlp`](crates/arc-dlp) | Secret scanning, PII/credential redaction, secure vault, and pure-Rust AST code-pattern verification. |
-| [`arc-discover`](crates/arc-discover) | Parallel `.gitignore`/`.arcignore`-aware AI workspace discovery (MCP servers, agent skills, model assets, CycloneDX v1.6 export). |
-| [`arc-telemetry`](crates/arc-telemetry) | Canonical Vexa Cloud (`https://api.vexasec.io/v1`) auth, Device Flow, and spooled inventory/telemetry upload. |
+| [`vexa-cli`](crates/vexa-cli) | Unified `vexa` CLI binary (`vexa sca`, `vexa arc`, and shared root commands). |
+| [`vexa-core`](crates/vexa-core) | Pure-Rust primitives: CVSS v3/v4, OpenSSF `MAL-*` intel, FS traversal guards, AI-BOM, Python lockfiles, and JS/TS (`oxc_parser`) & Python (`rustpython-parser`) AST analysis. |
+| [`vexa-sca`](crates/vexa-sca) | SCA scanner, lockfile & container parsers, OSV/KEV/EPSS client, SAST, license auditing, same-major PR patcher, and `.vexadb` Ed25519 verification. |
+| [`arc-core`](crates/arc-core) | Normalized action events, MCP risk profiling, and shared Arc contracts. |
+| [`arc-dlp`](crates/arc-dlp) | Secret scanning, PII/credential redaction, local pseudonymization vault, and AST verification. |
+| [`arc-discover`](crates/arc-discover) | Parallel `.gitignore`/`.arcignore`-aware AI workspace discovery and CycloneDX v1.6 AI-BOM export. |
+| [`arc-telemetry`](crates/arc-telemetry) | Vexa Cloud (`https://api.vexasec.io/v1`) auth, Device Flow, and spooled inventory/telemetry sync. |
 | [`arc-policy-engine`](crates/arc-policy-engine) | Deterministic policy evaluation, Ed25519-signed org policy bundles, Session Taint DAG, and OS human-approval modals. |
-| [`arc-firewall`](crates/arc-firewall) | Package firewall (OpenSSF `MAL-*`, slopsquatting, OSV, npm Sigstore / PyPI PEP 740) and scoped disposable-worktree SCA remediation. |
-| [`arc-hooks`](crates/arc-hooks) | Cross-platform IDE/agent hook adapters (Claude Code, Cursor, Codex CLI, Gemini CLI, Windsurf, Copilot, Cline, Kiro, OpenCode) and MCP stdio/HTTP broker. |
-| [`arc-cli`](crates/arc-cli) | Arc CLI command library & legacy `arc` compatibility wrapper (`init`, `setup`, `audit`, `ci-report`, `shield`, `protect`, `policy`, `host`, `intercept`). |
+| [`arc-firewall`](crates/arc-firewall) | Package firewall (`MAL-*`, slopsquatting, OSV, npm Sigstore / PyPI PEP 740) and disposable-worktree remediation. |
+| [`arc-hooks`](crates/arc-hooks) | Cross-platform IDE/agent hook adapters (9 hosts) and MCP stdio/HTTP broker with process containment. |
+| [`arc-cli`](crates/arc-cli) | Arc CLI command library and legacy `arc` compatibility binary. |
 
----
-
-## Capabilities
-
-### Vexa SCA (`vexa-sca`)
-- **AST Reachability & Positive-Proof VEX:** Single-pass JS/TS (`oxc_parser`) and Python (`rustpython-parser`) AST analysis with conservative `NoSymbolData` preservation when symbol coverage is incomplete.
-- **Zero-Code-Sync SAST & Secret Detection:** Intra-procedural taint checks (`CWE-78`, `CWE-89`, `CWE-22`, `CWE-918`, `CWE-94`, `CWE-502`), redacted secret scanning, and SARIF v2.1.0 ingestion.
-- **SBOM & Container Auditing:** CycloneDX v1.6 (with AI-BOM components) and SPDX v2.3 export, plus Alpine APK, Debian/Ubuntu DPKG, and Google Distroless rootfs scanning.
-- **Supply-Chain Firewall (`wrap`) & Remediation (`fix`):** Zero-shell pre-install gate for `npm`, `pnpm`, `yarn`, `bun`, `pip`, `uv`, and `cargo`, plus same-major lockfile patching.
-- **Deterministic CI Exit Codes:** `0` (pass), `1` (quality gate failure), `2` (configuration/CLI error), `3` (advisory outage / incomplete scan data).
-
-### Vexa Arc (`arc`)
-- **Pre-Execution Agent Guardrails:** Native hook adapters across 9 AI coding hosts enforcing `ARC-DLP-001` (fail-closed secret blocking), `ARC-FS-001`, `ARC-CMD-001`, `ARC-MCP-001`, and `ARC-PKG-001`.
-- **MCP Schema Pinning & Tool-Poisoning Defense:** RFC 8785 JCS hashing, `ARC-MCP-POISON-001` pre-pin quarantine, and `arc protect stdio` process containment (Windows Job Objects / Unix `PR_SET_PDEATHSIG`).
-- **CI Posture & SCA Bridge (`ci-report`):** Unified `VexaFactsPayload` v2 reporting combining AI-BOM discovery, secret/DLP findings, and `vexa-sca` reachability.
-
----
-
-## Installation & Quick Start
-
-### Prerequisites
-
-- **Rust:** stable toolchain (`>= 1.78` recommended) via [rustup.rs](https://rustup.rs/)
-- **OS:** Linux, macOS, or Windows (zero external C/OpenSSL or `tree-sitter` build dependencies)
-
-### Build from Source
-
-```bash
-git clone https://github.com/noviqtechnologies/vexa.git
-cd vexa
-
-cargo build --release -p vexa-cli --bin vexa
-```
-
-### Common Workflows
-
-```bash
-# Authenticate once for both SCA & Arc
-target/release/vexa auth login
-
-# Vexa SCA: scan a repository and generate a standalone offline HTML report
-target/release/vexa sca scan --html-file sca-report.html
-
-# Vexa SCA: gate a package install before execution
-target/release/vexa sca wrap npm install lodash
-
-# Vexa Arc: audit workspace AI assets, secrets, and MCP configs
-target/release/vexa arc audit
-
-# Vexa Arc: generate unified CI posture report
-target/release/vexa arc ci-report --fail-on high
-
-# Unified MCP server for Cursor / Claude Code / Copilot
-target/release/vexa mcp
-```
+</details>
 
 ---
 
@@ -143,7 +241,7 @@ target/release/vexa mcp
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
 | `VEXA_API_BASE_URL` | `https://api.vexasec.io/v1` | Canonical Vexa Cloud API base URL. |
-| `VEXA_CREDENTIALS_PATH` | `~/.vexa/credentials.json` | Override credentials file location (useful for CI/isolated tests). |
+| `VEXA_CREDENTIALS_PATH` | `~/.vexa/credentials.json` | Override credentials file path (useful for CI/isolated tests). |
 | `VEXA_CACHE_DIR` | OS cache dir (`vexa/cache`) | Override local advisory/package cache directory. |
 | `VEXA_VULN_SYMBOLS_PATH` | — | Path to synced `vuln_symbols_v1.json` reachability symbol map. |
 | `ARC_SESSION_HMAC_KEY` | `~/.arc/session.key` | HMAC-SHA256 key for Session Taint DAG integrity. |
@@ -152,9 +250,12 @@ target/release/vexa mcp
 
 ## Security & Privacy Model
 
-- **Two-Tier `unsafe_code` Policy:** Pure-Rust domain crates enforce `#![forbid(unsafe_code)]`; OS-FFI crates (`arc-hooks`, `arc-firewall`, `arc-policy-engine`) enforce `#![deny(unsafe_code)]` with targeted, documented `allow` annotations. Enforced in [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
-- **Zero-Code Cloud Retention:** Cloud sync (`VexaFactsPayload` v2) never uploads raw source code, prompts, file contents, or unredacted secrets.
-- **Supply-Chain Hygiene:** `sha2` unified on `0.11`, pure-Rust TLS (`rustls`), and automated `cargo audit` checks in CI.
+> [!NOTE]
+> **Scope & Non-Goals:** `vexa` is a local-first Apache-2.0 CLI. Vexa Arc mediates **explicitly configured paths** (IDE lifecycle hooks, `vexa arc protect stdio`, and `vexa mcp`) and is **not** a kernel-level EDR or network egress firewall. See [docs/arc/community-release-scope.md](docs/arc/community-release-scope.md) and [docs/arc/product-tiers.md](docs/arc/product-tiers.md).
+
+- **Two-Tier `unsafe_code` Policy:** Pure-Rust crates (`vexa-cli`, `vexa-core`, `vexa-sca`, `arc-core`, `arc-dlp`, `arc-discover`, `arc-telemetry`) enforce `#![forbid(unsafe_code)]`; OS-FFI crates enforce `#![deny(unsafe_code)]` with targeted, audited `allow` sites. Verified on every PR in [.github/workflows/ci.yml](.github/workflows/ci.yml).
+- **Zero-Code Cloud Retention:** Cloud sync never uploads raw source code, prompts, file contents, or unredacted secrets.
+- **Supply-Chain Hygiene:** Pure-Rust TLS (`rustls`), unified `sha2 0.11`, zero npm `postinstall` scripts, SHA-256 + Cosign release attestations, and `cargo audit` in CI.
 - **Vulnerability Disclosure:** Do **not** open public GitHub issues for security vulnerabilities. Report them to **security@vexasec.io** (48-hour triage target).
 
 ---
@@ -162,13 +263,12 @@ target/release/vexa mcp
 ## Development & Testing
 
 ```bash
-# Type-check & lint (zero warnings policy)
-cargo check --workspace --all-targets
-cargo clippy --workspace --all-targets -- -D warnings
+# Format & lint (zero-warnings policy)
 cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
 
-# Run the full workspace test suite (524 tests)
-cargo test --workspace
+# Run the full workspace test suite
+cargo test --workspace --all-targets --locked
 ```
 
 ---
@@ -177,9 +277,9 @@ cargo test --workspace
 
 | Product | Guides |
 | :--- | :--- |
-| **Vexa SCA** | [Overview](docs/sca/README.md) · [CLI Reference](docs/sca/cli-usage.md) · [CI/CD Integration](docs/sca/cicd-integration.md) · [Architecture](docs/sca/open-source-sca.md) |
+| **Vexa SCA** | [Overview](docs/sca/README.md) · [CLI Reference](docs/sca/cli-usage.md) · [CI/CD Integration](docs/sca/cicd-integration.md) · [Container Scanning](docs/sca/container-deployment.md) · [Architecture](docs/sca/open-source-sca.md) |
 | **Vexa Arc** | [Overview](docs/arc/README.md) · [User Guide](docs/arc/user-guide.md) · [Developer Guide](docs/arc/developer-guide.md) · [Product Tiers](docs/arc/product-tiers.md) |
-| **Monorepo** | [Contributing Guide](CONTRIBUTING.md) · [CI Workflow](.github/workflows/ci.yml) |
+| **Monorepo** | [Contributing Guide](CONTRIBUTING.md) · [npm Package README](npm/vexa/README.md) · [CI Workflow](.github/workflows/ci.yml) |
 
 ## License
 
