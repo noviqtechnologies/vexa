@@ -435,7 +435,7 @@ jobs:
           path: artifacts
           pattern: bin-*
 
-      - name: Publish platform packages + @vexasec/vexa
+      - name: Publish platform packages first, then @vexasec/vexa
         shell: bash
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -456,15 +456,27 @@ jobs:
             unset NODE_AUTH_TOKEN
           fi
 
+          PLATFORMS=(linux-x64 linux-arm64 darwin-x64 darwin-arm64 win32-x64)
           declare -A OS_MAP=( ["linux-x64"]="linux" ["linux-arm64"]="linux" ["darwin-x64"]="darwin" ["darwin-arm64"]="darwin" ["win32-x64"]="win32" )
           declare -A CPU_MAP=( ["linux-x64"]="x64" ["linux-arm64"]="arm64" ["darwin-x64"]="x64" ["darwin-arm64"]="arm64" ["win32-x64"]="x64" )
 
-          for pkg in linux-x64 linux-arm64 darwin-x64 darwin-arm64 win32-x64; do
+          # 1. Publish all platform binary packages first (fail-closed if any binary is missing)
+          for pkg in "${PLATFORMS[@]}"; do
             dir="./artifacts/bin-$pkg"
-            chmod +x "$dir"/vexa-sca* "$dir"/arc* 2>/dev/null || true
+            ext=""
+            if [ "${OS_MAP[$pkg]}" = "win32" ]; then
+              ext=".exe"
+            fi
+
             mkdir -p "$dir/bin"
-            mv "$dir"/vexa-sca* "$dir/bin/" 2>/dev/null || true
-            mv "$dir"/arc* "$dir/bin/" 2>/dev/null || true
+            if [ -f "$dir/vexa-sca${ext}" ]; then mv "$dir/vexa-sca${ext}" "$dir/bin/"; fi
+            if [ -f "$dir/arc${ext}" ]; then mv "$dir/arc${ext}" "$dir/bin/"; fi
+
+            if [ ! -s "$dir/bin/vexa-sca${ext}" ] || [ ! -s "$dir/bin/arc${ext}" ]; then
+              echo "::error::Missing or empty binary in $dir/bin/ for ${pkg}"
+              exit 1
+            fi
+            chmod +x "$dir/bin/vexa-sca${ext}" "$dir/bin/arc${ext}"
 
             PKG_NAME="@vexasec/vexa-$pkg"
 
@@ -480,6 +492,9 @@ jobs:
             "version": "${VERSION}",
             "description": "Platform binary for @vexasec/vexa (${pkg})",
             "license": "Apache-2.0",
+            "publishConfig": {
+              "access": "public"
+            },
             "repository": {
               "type": "git",
               "url": "git+https://github.com/noviqtechnologies/vexa.git"
@@ -492,7 +507,25 @@ jobs:
             npm publish "$dir" --provenance --access public
           done
 
-          # Update @vexasec/vexa wrapper versions
+          # 2. Verify every platform package is live on npm before publishing the wrapper
+          for pkg in "${PLATFORMS[@]}"; do
+            PKG_NAME="@vexasec/vexa-$pkg"
+            READY=0
+            for attempt in 1 2 3 4 5 6; do
+              if npm view "${PKG_NAME}@${VERSION}" version > /dev/null 2>&1; then
+                READY=1
+                break
+              fi
+              echo "Waiting for ${PKG_NAME}@${VERSION} to propagate on npm (attempt ${attempt}/6)..."
+              sleep 5
+            done
+            if [ "$READY" -ne 1 ]; then
+              echo "::error::${PKG_NAME}@${VERSION} is not visible on npm; aborting @vexasec/vexa wrapper publish."
+              exit 1
+            fi
+          done
+
+          # 3. Update and publish @vexasec/vexa wrapper last
           node -e "
             const fs = require('fs');
             const p = JSON.parse(fs.readFileSync('npm/vexa/package.json', 'utf8'));
