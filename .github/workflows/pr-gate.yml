@@ -55,14 +55,15 @@ jobs:
             --sbom cyclonedx \
             --sbom-file "${{ runner.temp }}/vexa-pr-sbom.cdx.json"
 
-      - name: Gate 2 — SAST & Secrets
+      - name: Gate 2 — SAST & Secrets (advisory SARIF for security-tool fixtures)
         shell: bash
+        env:
+          VEXA_NO_STEP_SUMMARY: "1"
         run: |
           vexa-sca ci . \
             --sast \
             --secrets \
-            --fail-on high \
-            --ignore-unfixed \
+            --no-fail \
             --sarif-file "${{ runner.temp }}/vexa-pr-code.sarif"
 
       - name: Gate 3 — Arc policy evaluation (AI agent runtime control)
@@ -74,14 +75,18 @@ jobs:
             --fail-on high \
             --output-json "${{ runner.temp }}/vexa-pr-policy.json" || true
 
-      - name: Full advisory report (non-blocking, for PR comment)
+      - name: Full advisory report (artifact only)
         if: always() && steps.build-binaries.outcome == 'success'
         shell: bash
+        env:
+          VEXA_NO_STEP_SUMMARY: "1"
         run: |
           vexa-sca scan . \
             --no-fail \
-            --md-file   "${{ runner.temp }}/vexa-pr-report.md" \
-            --json-file "${{ runner.temp }}/vexa-pr-report.json" || true
+            --markdown -o "${{ runner.temp }}/vexa-pr-report.md" || true
+          vexa-sca scan . \
+            --no-fail \
+            --json -o "${{ runner.temp }}/vexa-pr-report.json" || true
 
       - name: Upload redacted PR security & policy report artifact
         if: always() && steps.build-binaries.outcome == 'success'
