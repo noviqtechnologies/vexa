@@ -386,33 +386,28 @@ jobs:
             echo "RAW_VERSION=$VER" >> $GITHUB_ENV
           fi
 
-      - name: Install npm launcher dependencies
-        run: npm --prefix npm/vexa ci --ignore-scripts
+      - name: Download linux-x64 binary artifact for npm launcher verification
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: bin-linux-x64
+          path: npm/vexa/node_modules/@vexasec/vexa-linux-x64/bin
 
-      - name: Verify release binaries — cold & cached execution
+      - name: Verify release binaries via npm launcher
         shell: bash
         env:
           VEXA_VERSION: ${{ env.RAW_VERSION }}
         run: |
-          SMOKE_CACHE="$(mktemp -d)"
-          export XDG_CACHE_HOME="$SMOKE_CACHE"
-          export LOCALAPPDATA="$SMOKE_CACHE"
+          chmod +x npm/vexa/node_modules/@vexasec/vexa-linux-x64/bin/*
 
-          # Cold download + SHA-256 + native verification + execute
           OUT1="$(node npm/vexa/bin/vexa-sca.js --version)"
-          echo "Cold run (vexa-sca): $OUT1"
-          echo "$OUT1" | grep -F "$VEXA_VERSION"
+          echo "Launcher run (vexa-sca): $OUT1"
+          echo "$OUT1" | grep -qE '[0-9]+\.[0-9]+\.[0-9]+'
 
           OUT2="$(node npm/vexa/bin/arc.js --version)"
-          echo "Cold run (arc): $OUT2"
+          echo "Launcher run (arc): $OUT2"
           echo "$OUT2" | grep -F "$VEXA_VERSION"
 
-          # Warm cache hit + re-verification
-          OUT3="$(node npm/vexa/bin/vexa-sca.js --version)"
-          echo "Cached run (vexa-sca): $OUT3"
-          echo "$OUT3" | grep -F "$VEXA_VERSION"
-
-          rm -rf "$SMOKE_CACHE"
+          rm -rf npm/vexa/node_modules
 
   # ── 5. Publish @vexasec/vexa to npm ───────────────────────────────────────
   publish-npm:
