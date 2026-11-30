@@ -5,6 +5,7 @@ pub mod exploit_intel;
 pub mod js_sast;
 pub mod kev;
 pub mod paths;
+pub mod python_sast;
 pub mod quality_gate;
 pub mod remediator;
 pub mod sarif_ingestor;

@@ -564,8 +564,8 @@ impl FirewallWrapper {
         }
 
         let lower = pkg_name.trim().to_ascii_lowercase();
-        for &pop in crate::supply_chain::local_analyzer::POPULAR_PACKAGES {
-            if lower == pop {
+        for pop in crate::supply_chain::local_analyzer::popular_packages() {
+            if lower == pop.as_str() {
                 return None;
             }
             if (lower.len() as isize - pop.len() as isize).abs() <= 2 {

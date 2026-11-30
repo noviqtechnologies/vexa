@@ -595,6 +595,7 @@ mod tests {
             overall_risk_band: "high".to_string(),
             scan_duration_ms: 42,
             truncated: false,
+            sca_manifests: vec!["package.json".to_string()],
             audit_report: None,
         };
 

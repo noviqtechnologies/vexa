@@ -2707,11 +2707,13 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 name = "vexa-core"
 version = "1.8.3"
 dependencies = [
+ "aho-corasick",
  "oxc_allocator",
  "oxc_ast",
  "oxc_ast_visit",
  "oxc_parser",
  "oxc_span",
+ "regex",
  "rustpython-parser",
  "serde",
  "serde_json",

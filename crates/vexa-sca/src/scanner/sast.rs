@@ -287,6 +287,17 @@ impl SastScanner {
                 ast_covered_lines.insert(f.line);
                 findings.push(f);
             }
+        } else if ext == "py" {
+            let py_res = crate::scanner::python_sast::scan_python_ast(&rel_path, &content);
+            if !py_res.parse_failed {
+                findings.extend(py_res.findings);
+                return;
+            }
+            if let Some(err) = py_res.parse_error {
+                coverage
+                    .limits_hit
+                    .push(format!("sast_py_ast_parse_error in {}: {}", rel_path, err));
+            }
         }
 
         let all_lines: Vec<&str> = content.lines().collect();

@@ -181,7 +181,33 @@ pub struct InitSummary {
     pub overall_risk_band: String,
     pub scan_duration_ms: u64,
     pub truncated: bool,
+    pub sca_manifests: Vec<String>,
     pub audit_report: Option<Box<AuditReport>>,
+}
+
+const KNOWN_MANIFEST_FILES: &[&str] = &[
+    "package.json",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "requirements.txt",
+    "pyproject.toml",
+    "poetry.lock",
+    "uv.lock",
+    "Cargo.toml",
+    "Cargo.lock",
+    "go.mod",
+    "pom.xml",
+    "Gemfile.lock",
+];
+
+/// Detects dependency manifests/lockfiles in the project root (zero-network, cross-OS).
+pub fn detect_project_manifests(base_dir: &Path) -> Vec<String> {
+    KNOWN_MANIFEST_FILES
+        .iter()
+        .filter(|name| base_dir.join(name).is_file())
+        .map(|name| (*name).to_string())
+        .collect()
 }
 
 pub fn execute_init(
@@ -480,6 +506,11 @@ pub fn execute_init(
     // AI Assets summary so first and repeated `arc init` runs report identical project counts.
     let (mcp_server_count, agent_skill_count, model_asset_count) =
         summarize_project_discovery(&audit_report);
+    let sca_manifests = if is_workstation_scope {
+        Vec::new()
+    } else {
+        detect_project_manifests(path)
+    };
 
     Ok(InitSummary {
         is_workstation_scope,
@@ -499,6 +530,7 @@ pub fn execute_init(
         overall_risk_band: format!("{:?}", audit_report.overall_risk_band).to_lowercase(),
         scan_duration_ms: audit_report.scan_duration_ms,
         truncated: audit_report.truncated,
+        sca_manifests,
         audit_report: Some(Box::new(audit_report)),
     })
 }
@@ -525,6 +557,7 @@ pub fn run_init(path: &Path, host: &str, audit_mode: bool, json: bool) -> bool {
                 "installed_hosts": summary.installed_hosts,
                 "mcp_registered": summary.mcp_registered,
                 "directives_installed": summary.directives_installed,
+                "sca_manifests": summary.sca_manifests,
                 "warnings": summary.hook_warnings,
                 "discovery": {
                     "mcp_servers": summary.mcp_servers,
@@ -589,6 +622,16 @@ pub fn run_init(path: &Path, host: &str, audit_mode: bool, json: bool) -> bool {
         "AI Assets:       {} MCP server(s), {} rule/skill file(s), {} model(s)",
         summary.mcp_servers, summary.agent_skills, summary.model_assets
     );
+    if !summary.is_workstation_scope {
+        println!(
+            "SCA Manifests:   {}",
+            if summary.sca_manifests.is_empty() {
+                "none detected at project root".to_string()
+            } else {
+                summary.sca_manifests.join(", ")
+            }
+        );
+    }
     println!(
         "Exposed Secrets: {}",
         format_exposed_secrets_line(
@@ -604,6 +647,7 @@ pub fn run_init(path: &Path, host: &str, audit_mode: bool, json: bool) -> bool {
     println!("\nNext steps:");
     println!("  • Run `arc audit` for full AI asset & MCP risk details");
     println!("  • Run `arc sca audit` to check dependencies for vulnerabilities");
+    println!("  • Run `arc ci-report --sca` for unified SCA + SAST + Secrets + AI CI gate");
     println!("  • Run `arc setup` to connect to Vexa Cloud via browser approval (pass `--api-url <URL>` for dev/self-hosted, or `--token <PAT>` for CI/headless)");
     println!("=======================================================\n");
 
@@ -732,6 +776,27 @@ mod tests {
         assert_eq!(skills, 1);
         assert_eq!(models, 0);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detect_project_manifests_finds_supported_lockfiles() {
+        let dir = std::env::temp_dir().join(format!("arc_init_manifests_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("package.json"), "{}").unwrap();
+        std::fs::write(dir.join("requirements.txt"), "flask==3.0.0\n").unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+
+        let manifests = detect_project_manifests(&dir);
+        assert_eq!(
+            manifests,
+            vec![
+                "package.json".to_string(),
+                "requirements.txt".to_string(),
+                "Cargo.toml".to_string(),
+            ]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

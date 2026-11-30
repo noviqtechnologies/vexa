@@ -4,6 +4,7 @@ use crate::types::SeverityLevel;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
+use std::sync::OnceLock;
 use walkdir::WalkDir;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,232 +20,26 @@ pub struct SupplyChainFinding {
 
 pub struct LocalSupplyChainAnalyzer;
 
-pub const POPULAR_PACKAGES: &[&str] = &[
-    // JavaScript / TypeScript / Node.js
-    "lodash",
-    "express",
-    "react",
-    "react-dom",
-    "axios",
-    "chalk",
-    "commander",
-    "vue",
-    "next",
-    "tslib",
-    "debug",
-    "moment",
-    "webpack",
-    "babel",
-    "rxjs",
-    "playwright",
-    "prisma",
-    "tailwind",
-    "tailwindcss",
-    "fastify",
-    "zod",
-    "electron",
-    "dotenv",
-    "cors",
-    "helmet",
-    "passport",
-    "nodemailer",
-    "winston",
-    "multer",
-    "socket.io",
-    "cheerio",
-    "yargs",
-    "prettier",
-    "eslint",
-    "typescript",
-    "vite",
-    "rollup",
-    "esbuild",
-    "nuxt",
-    "gatsby",
-    "svelte",
-    "immutable",
-    "underscore",
-    "ramda",
-    "dayjs",
-    "date-fns",
-    "luxon",
-    "uuid",
-    "nanoid",
-    "semver",
-    "glob",
-    "chokidar",
-    "fast-glob",
-    "rimraf",
-    "mkdirp",
-    "fs-extra",
-    "cross-env",
-    "nodemon",
-    "supertest",
-    "sinon",
-    "chai",
-    "mocha",
-    "jest",
-    "vitest",
-    "cypress",
-    "puppeteer",
-    "turbo",
-    "turbopack",
-    "swc",
-    "pnpm",
-    "yarn",
-    "corepack",
-    "lerna",
-    "nx",
-    "husky",
-    "ts-node",
-    "tsx",
-    "bun",
-    "deno",
-    "redux",
-    "zustand",
-    "formik",
-    "yup",
-    "graphql",
-    "jsonwebtoken",
-    "bcrypt",
-    "bcryptjs",
-    "mongoose",
-    "typeorm",
-    "knex",
-    "pg",
-    "mysql2",
-    "ioredis",
-    "sharp",
-    "body-parser",
-    "cookie-parser",
-    "morgan",
-    // Python / PyPI
-    "requests",
-    "urllib3",
-    "flask",
-    "django",
-    "pytest",
-    "numpy",
-    "pandas",
-    "scipy",
-    "boto3",
-    "cryptography",
-    "jinja2",
-    "certifi",
-    "click",
-    "pip",
-    "fastapi",
-    "starlette",
-    "uvicorn",
-    "gunicorn",
-    "sqlalchemy",
-    "alembic",
-    "celery",
-    "redis",
-    "pydantic",
-    "httpx",
-    "aiohttp",
-    "beautifulsoup4",
-    "matplotlib",
-    "seaborn",
-    "scikit-learn",
-    "tensorflow",
-    "keras",
-    "torch",
-    "torchvision",
-    "torchaudio",
-    "transformers",
-    "huggingface-hub",
-    "accelerate",
-    "datasets",
-    "tokenizers",
-    "tiktoken",
-    "openai",
-    "anthropic",
-    "langchain",
-    "llama-index",
-    "chromadb",
-    "setuptools",
-    "wheel",
-    "twine",
-    "virtualenv",
-    "poetry",
-    "black",
-    "flake8",
-    "mypy",
-    "ruff",
-    // Rust / crates.io
-    "serde",
-    "tokio",
-    "syn",
-    "quote",
-    "anyhow",
-    "rand",
-    "regex",
-    "log",
-    "thiserror",
-    "itertools",
-    "futures",
-    "hyper",
-    "reqwest",
-    "clap",
-    "tracing",
-    "actix-web",
-    "rocket",
-    "warp",
-    "axum",
-    "tonic",
-    "tower",
-    "sqlx",
-    "diesel",
-    "sea-orm",
-    "bytes",
-    "async-trait",
-    "parking_lot",
-    "crossbeam",
-    "rayon",
-    "dashmap",
-    "once_cell",
-    "lazy_static",
-    "indexmap",
-    "hashbrown",
-    "ring",
-    "rustls",
-    "sha2",
-    "blake3",
-    "hex",
-    "base64",
-    "serde_json",
-    "toml",
-    "walkdir",
-    "tempfile",
-    // Go
-    "gin",
-    "fiber",
-    "echo",
-    "mux",
-    "chi",
-    "gorm",
-    "zap",
-    "logrus",
-    "zerolog",
-    "cobra",
-    "viper",
-    "grpc",
-    "protobuf",
-    "testify",
-    // Java / Maven
-    "log4j-core",
-    "spring-core",
-    "spring-boot",
-    "jackson-databind",
-    "commons-io",
-    "commons-lang3",
-    "guava",
-    "slf4j-api",
-    "junit",
-    "mockito-core",
-];
+static POPULAR_PACKAGES_CACHE: OnceLock<Vec<String>> = OnceLock::new();
+
+/// Returns the curated popular packages baseline loaded from `VEXA_POPULAR_PACKAGES_PATH`
+/// (if set and valid JSON array) or the embedded `data/popular_packages.json` dataset.
+pub fn popular_packages() -> &'static [String] {
+    POPULAR_PACKAGES_CACHE.get_or_init(|| {
+        if let Ok(path) = std::env::var("VEXA_POPULAR_PACKAGES_PATH") {
+            let trimmed = path.trim();
+            if !trimmed.is_empty() {
+                if let Ok(raw) = fs::read_to_string(trimmed) {
+                    if let Ok(parsed) = serde_json::from_str::<Vec<String>>(&raw) {
+                        return parsed;
+                    }
+                }
+            }
+        }
+        serde_json::from_str::<Vec<String>>(include_str!("../../data/popular_packages.json"))
+            .unwrap_or_default()
+    })
+}
 
 impl LocalSupplyChainAnalyzer {
     pub fn scan_workspace(root: &Path) -> Vec<SupplyChainFinding> {
@@ -1549,8 +1344,8 @@ impl LocalSupplyChainAnalyzer {
 
         let lower_len = lower.len();
 
-        for &pop in POPULAR_PACKAGES {
-            if lower == pop {
+        for pop in popular_packages() {
+            if lower == pop.as_str() {
                 continue;
             }
             let pop_len = pop.len();
@@ -1576,7 +1371,7 @@ impl LocalSupplyChainAnalyzer {
             }
 
             // Homoglyph confusable match (e.g. l0dash -> lodash, react-d0m -> react-dom)
-            if homoglyph_norm != lower && homoglyph_norm == pop {
+            if homoglyph_norm != lower && homoglyph_norm == pop.as_str() {
                 findings.push(SupplyChainFinding {
                     rule_id: "SC-010".to_string(),
                     signal_name: "typosquat_top_10k".to_string(),
@@ -1925,5 +1720,15 @@ mod tests {
             findings.iter().filter(|f| f.rule_id == "SC-019").count() >= 5,
             "expected SC-019 findings across infer.py, notebook.ipynb, and Dockerfile"
         );
+    }
+
+    #[test]
+    fn embedded_popular_packages_json_loads_baseline() {
+        let pkgs = popular_packages();
+        assert!(pkgs.len() >= 150, "expected baseline popular packages");
+        assert!(pkgs.iter().any(|p| p == "lodash"));
+        assert!(pkgs.iter().any(|p| p == "requests"));
+        assert!(pkgs.iter().any(|p| p == "tokio"));
+        assert!(pkgs.iter().any(|p| p == "log4j-core"));
     }
 }

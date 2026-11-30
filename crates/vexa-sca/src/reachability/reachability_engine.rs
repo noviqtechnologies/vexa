@@ -28,7 +28,9 @@ pub struct ReachabilityEngine {
     pub source_files: Vec<PathBuf>,
     pub indexed_files: Vec<IndexedFile>,
     pub ast_index: WorkspaceAstIndex,
-    pub known_functions: HashMap<&'static str, Vec<&'static str>>,
+    /// Baseline CVE/GHSA -> vulnerable symbol map loaded from `VEXA_CVE_SYMBOLS_PATH`
+    /// or the embedded `data/cve_symbols.json` dataset.
+    pub known_functions: HashMap<String, Vec<String>>,
     /// Authoritative vulnerable symbol map loaded from synced `vuln_symbols_v1.json`
     /// (`VEXA_VULN_SYMBOLS_PATH` or `<source_dir>/.sca-cache/vuln_symbols_v1.json`).
     pub external_vuln_symbols: HashMap<String, Vec<String>>,
@@ -109,181 +111,7 @@ impl ReachabilityEngine {
         let ast_index = WorkspaceAstIndex::build(source_dir, max_files);
         let config_referenced_pkgs = Self::find_config_referenced_pkgs(source_dir);
 
-        let mut known = HashMap::new();
-        // Lodash
-        known.insert("CVE-2021-23337", vec!["template"]);
-        known.insert("GHSA-35jh-r3h4-6jhm", vec!["template"]);
-        known.insert("CVE-2020-8203", vec!["set", "setWith", "zipObjectDeep"]);
-        known.insert(
-            "GHSA-p6mc-m468-83gw",
-            vec!["set", "setWith", "zipObjectDeep"],
-        );
-        known.insert("CVE-2026-2950", vec!["unset", "omit"]);
-        known.insert("GHSA-f23m-r3pf-42rh", vec!["unset", "omit"]);
-        known.insert("CVE-2020-28500", vec!["toNumber", "trim", "words"]);
-        known.insert("GHSA-29mw-wpgm-hmr9", vec!["toNumber", "trim", "words"]);
-        known.insert("CVE-2026-4800", vec!["template"]);
-        known.insert("GHSA-r5fr-rjxr-66jc", vec!["template"]);
-        known.insert("CVE-2025-13465", vec!["unset", "omit"]);
-        known.insert("GHSA-xxjr-mmjv-4gpg", vec!["unset", "omit"]);
-
-        // Minimist
-        known.insert("CVE-2020-7598", vec!["minimist", "parse"]);
-        known.insert("GHSA-vh95-rmgr-6w4m", vec!["minimist", "parse"]);
-        known.insert("CVE-2021-44906", vec!["minimist", "parse"]);
-        known.insert("GHSA-xvch-5gv4-984h", vec!["minimist", "parse"]);
-
-        // Log4j Core
-        known.insert(
-            "CVE-2021-44228",
-            vec!["error", "warn", "info", "debug", "trace", "fatal"],
-        );
-        known.insert(
-            "GHSA-jfh8-c2jp-5v3q",
-            vec!["error", "warn", "info", "debug", "trace", "fatal"],
-        );
-
-        // Requests
-        known.insert("CVE-2024-35195", vec!["Session", "request"]);
-        known.insert("GHSA-9wx4-h78v-vm56", vec!["Session", "request"]);
-
-        // Lodash additional prototype pollution CVEs
-        known.insert("CVE-2019-10744", vec!["defaultsDeep", "merge", "mergeWith"]);
-        known.insert(
-            "GHSA-jf85-cpcp-j695",
-            vec!["defaultsDeep", "merge", "mergeWith"],
-        );
-        known.insert("CVE-2018-16487", vec!["defaultsDeep", "merge", "mergeWith"]);
-        known.insert(
-            "GHSA-4xc9-xhrj-v574",
-            vec!["defaultsDeep", "merge", "mergeWith"],
-        );
-
-        // Urllib3
-        known.insert(
-            "CVE-2023-45803",
-            vec!["PoolManager", "ProxyManager", "request", "urlopen"],
-        );
-        known.insert(
-            "GHSA-g4mx-q9vg-27p4",
-            vec!["PoolManager", "ProxyManager", "request", "urlopen"],
-        );
-        known.insert(
-            "CVE-2023-43804",
-            vec!["PoolManager", "ProxyManager", "request", "urlopen"],
-        );
-        known.insert(
-            "GHSA-v845-jxx5-vc9f",
-            vec!["PoolManager", "ProxyManager", "request", "urlopen"],
-        );
-        known.insert(
-            "CVE-2024-37891",
-            vec!["PoolManager", "ProxyManager", "request", "urlopen"],
-        );
-        known.insert(
-            "GHSA-34jh-p97f-mpxf",
-            vec!["PoolManager", "ProxyManager", "request", "urlopen"],
-        );
-
-        // JsonWebToken
-        known.insert("CVE-2022-23529", vec!["verify"]);
-        known.insert("GHSA-27h2-hvpr-p74q", vec!["verify"]);
-        known.insert("CVE-2022-23540", vec!["verify"]);
-        known.insert("GHSA-qwph-4952-7xr6", vec!["verify"]);
-        known.insert("CVE-2022-23539", vec!["sign", "verify"]);
-        known.insert("GHSA-8cf7-32gw-wr33", vec!["sign", "verify"]);
-
-        // Axios
-        known.insert(
-            "CVE-2023-45857",
-            vec!["get", "post", "request", "create", "put", "delete"],
-        );
-        known.insert(
-            "GHSA-wf5p-g6vw-rhxx",
-            vec!["get", "post", "request", "create", "put", "delete"],
-        );
-        known.insert("CVE-2024-39338", vec!["get", "post", "request", "create"]);
-        known.insert(
-            "GHSA-8hc4-vh64-cxmj",
-            vec!["get", "post", "request", "create"],
-        );
-
-        // Semver & Minimatch & Braces & Micromatch & Cross-Spawn
-        known.insert(
-            "CVE-2022-25883",
-            vec!["coerce", "parse", "satisfies", "valid", "clean"],
-        );
-        known.insert(
-            "GHSA-c2qf-rxjj-qqgw",
-            vec!["coerce", "parse", "satisfies", "valid", "clean"],
-        );
-        known.insert(
-            "CVE-2022-3517",
-            vec!["minimatch", "braceExpand", "makeRe", "match"],
-        );
-        known.insert(
-            "GHSA-f8q6-p94x-37v3",
-            vec!["minimatch", "braceExpand", "makeRe", "match"],
-        );
-        known.insert(
-            "CVE-2026-27903",
-            vec!["minimatch", "braceExpand", "makeRe", "match"],
-        );
-        known.insert(
-            "CVE-2026-27904",
-            vec!["minimatch", "braceExpand", "makeRe", "match"],
-        );
-        known.insert("CVE-2024-4068", vec!["braces", "expand", "compile"]);
-        known.insert("GHSA-grv7-fg5c-xmjg", vec!["braces", "expand", "compile"]);
-        known.insert(
-            "CVE-2024-4067",
-            vec!["micromatch", "isMatch", "makeRe", "braces"],
-        );
-        known.insert(
-            "GHSA-952p-6rrq-rcjv",
-            vec!["micromatch", "isMatch", "makeRe", "braces"],
-        );
-        known.insert("CVE-2024-21538", vec!["spawn", "sync"]);
-        known.insert("GHSA-3xgq-45jj-v275", vec!["spawn", "sync"]);
-
-        // qs, PyYAML, Jinja2, Werkzeug, Express, tar, tough-cookie, postcss
-        known.insert("CVE-2022-24999", vec!["parse"]);
-        known.insert("GHSA-hrpp-h998-j3pp", vec!["parse"]);
-        known.insert(
-            "CVE-2020-14343",
-            vec!["load", "unsafe_load", "full_load", "load_all"],
-        );
-        known.insert(
-            "GHSA-8q59-q68h-6hv4",
-            vec!["load", "unsafe_load", "full_load", "load_all"],
-        );
-        known.insert(
-            "CVE-2024-22195",
-            vec!["xmlattr", "Environment", "Template", "from_string"],
-        );
-        known.insert(
-            "GHSA-h5c8-rqwp-cp95",
-            vec!["xmlattr", "Environment", "Template", "from_string"],
-        );
-        known.insert("CVE-2024-34069", vec!["DebuggedApplication", "run_simple"]);
-        known.insert(
-            "GHSA-2g68-c3qc-8985",
-            vec!["DebuggedApplication", "run_simple"],
-        );
-        known.insert("CVE-2024-29041", vec!["redirect", "location"]);
-        known.insert("GHSA-rv95-896h-c2vc", vec!["redirect", "location"]);
-        known.insert("CVE-2024-28863", vec!["extract", "x", "Unpack", "Parse"]);
-        known.insert(
-            "GHSA-f5x3-32g6-xq36",
-            vec!["extract", "x", "Unpack", "Parse"],
-        );
-        known.insert("CVE-2023-26136", vec!["CookieJar", "parse", "setCookie"]);
-        known.insert(
-            "GHSA-72xf-g2v4-qvf3",
-            vec!["CookieJar", "parse", "setCookie"],
-        );
-        known.insert("CVE-2023-44270", vec!["parse", "process"]);
-        known.insert("GHSA-7fh5-64p2-3v2j", vec!["parse", "process"]);
+        let known = Self::load_known_cve_symbols();
 
         let files_discovered = ast_index.files_discovered;
         let files_skipped = ast_index.files_skipped;
@@ -327,6 +155,23 @@ impl ReachabilityEngine {
             has_any_unresolved_dynamic,
             config_referenced_pkgs,
         }
+    }
+
+    fn load_known_cve_symbols() -> HashMap<String, Vec<String>> {
+        if let Ok(path) = std::env::var("VEXA_CVE_SYMBOLS_PATH") {
+            let trimmed = path.trim();
+            if !trimmed.is_empty() {
+                if let Ok(raw) = fs::read_to_string(trimmed) {
+                    if let Ok(parsed) = serde_json::from_str::<HashMap<String, Vec<String>>>(&raw) {
+                        return parsed;
+                    }
+                }
+            }
+        }
+        serde_json::from_str::<HashMap<String, Vec<String>>>(include_str!(
+            "../../data/cve_symbols.json"
+        ))
+        .unwrap_or_default()
     }
 
     fn load_external_vuln_symbols(source_dir: &Path) -> HashMap<String, Vec<String>> {
@@ -469,11 +314,7 @@ impl ReachabilityEngine {
             self.external_vuln_symbols
                 .get(cve.as_str())
                 .cloned()
-                .or_else(|| {
-                    self.known_functions
-                        .get(cve.as_str())
-                        .map(|list| list.iter().map(|s| s.to_string()).collect())
-                })
+                .or_else(|| self.known_functions.get(cve.as_str()).cloned())
         } else {
             None
         }
@@ -481,22 +322,14 @@ impl ReachabilityEngine {
             self.external_vuln_symbols
                 .get(vuln.id.as_str())
                 .cloned()
-                .or_else(|| {
-                    self.known_functions
-                        .get(vuln.id.as_str())
-                        .map(|list| list.iter().map(|s| s.to_string()).collect())
-                })
+                .or_else(|| self.known_functions.get(vuln.id.as_str()).cloned())
         })
         .or_else(|| {
             vuln.aliases.iter().find_map(|alias| {
                 self.external_vuln_symbols
                     .get(alias.as_str())
                     .cloned()
-                    .or_else(|| {
-                        self.known_functions
-                            .get(alias.as_str())
-                            .map(|list| list.iter().map(|s| s.to_string()).collect())
-                    })
+                    .or_else(|| self.known_functions.get(alias.as_str()).cloned())
             })
         })
         .or_else(|| {
@@ -1639,5 +1472,19 @@ def decode(raw):
         assert!(app_facts.external_imports.contains_key("custom-ser"));
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn embedded_cve_symbols_json_parses_and_covers_baseline() {
+        let map = ReachabilityEngine::load_known_cve_symbols();
+        assert_eq!(
+            map.get("CVE-2021-23337"),
+            Some(&vec!["template".to_string()])
+        );
+        assert_eq!(
+            map.get("GHSA-7fh5-64p2-3v2j"),
+            Some(&vec!["parse".to_string(), "process".to_string()])
+        );
+        assert!(map.len() >= 60, "expected baseline CVEs loaded from JSON");
     }
 }
