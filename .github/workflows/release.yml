@@ -452,11 +452,15 @@ jobs:
             VERSION=$(grep -m 1 '^version = ' Cargo.toml | cut -d '"' -f 2)
           fi
 
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            unset NODE_AUTH_TOKEN
+          fi
+
           declare -A OS_MAP=( ["linux-x64"]="linux" ["linux-arm64"]="linux" ["darwin-x64"]="darwin" ["darwin-arm64"]="darwin" ["win32-x64"]="win32" )
           declare -A CPU_MAP=( ["linux-x64"]="x64" ["linux-arm64"]="arm64" ["darwin-x64"]="x64" ["darwin-arm64"]="arm64" ["win32-x64"]="x64" )
 
           for pkg in linux-x64 linux-arm64 darwin-x64 darwin-arm64 win32-x64; do
-            dir="artifacts/bin-$pkg"
+            dir="./artifacts/bin-$pkg"
             chmod +x "$dir"/vexa-sca* "$dir"/arc* 2>/dev/null || true
             mkdir -p "$dir/bin"
             mv "$dir"/vexa-sca* "$dir/bin/" 2>/dev/null || true
@@ -476,6 +480,10 @@ jobs:
             "version": "${VERSION}",
             "description": "Platform binary for @vexasec/vexa (${pkg})",
             "license": "Apache-2.0",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/noviqtechnologies/vexa.git"
+            },
             "os": ["${OS_MAP[$pkg]}"],
             "cpu": ["${CPU_MAP[$pkg]}"],
             "files": ["bin/"]
@@ -499,8 +507,4 @@ jobs:
             exit 0
           fi
 
-          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
-            unset NODE_AUTH_TOKEN
-          fi
-
-          npm publish npm/vexa --provenance --access public
+          npm publish ./npm/vexa --provenance --access public
