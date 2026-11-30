@@ -138,11 +138,16 @@ pub fn quote_powershell(arg: &str) -> String {
 
 /// Returns `true` when `binary_path` points to the unified `vexa` (`vexa.exe`) CLI
 /// rather than the legacy standalone `arc` (`arc.exe`) binary.
+///
+/// Splits on both `/` and `\` so Windows-style paths are recognized consistently
+/// on Unix hosts as well.
 pub fn is_unified_vexa_binary(binary_path: &Path) -> bool {
-    binary_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .is_some_and(|stem| stem.eq_ignore_ascii_case("vexa"))
+    let raw = binary_path.to_string_lossy();
+    let file_name = raw
+        .split(['/', '\\'])
+        .rfind(|s| !s.is_empty())
+        .unwrap_or("");
+    file_name.eq_ignore_ascii_case("vexa") || file_name.eq_ignore_ascii_case("vexa.exe")
 }
 
 fn hook_subcommand_prefix(binary_path: &Path) -> &'static str {
