@@ -200,26 +200,29 @@ arc protect http \
 * **Safe credential forwarding:** Inbound `Authorization` headers are **stripped by default**. Use `--upstream-auth-token` (`ARC_UPSTREAM_AUTH_TOKEN`) to inject a dedicated upstream bearer token, or explicitly opt into `--forward-inbound-auth` (the proxy's own `--auth-token` is never forwarded upstream).
 * **DoS & DNS-rebinding defenses:** Enforces `Host` and `Origin` header validation, header count/size limits, `--max-body-bytes` (default 2 MiB), `--max-connections` (default 64), `--rate-limit-per-minute` per IP (default 120), request/TLS/upstream timeouts, and redacted error responses.
 
-### Anchored Organization Policy Trust, Key Rotation & Revocation (`arc policy`)
+### Anchored Organization Policy Trust, Key Rotation & Revocation (`vexa arc policy`)
 
 Endpoints **never** trust a signing key supplied by a policy sync server response. Administrators provision an out-of-band Ed25519 root key first:
 
 ```bash
 # 1. One-command Team workstation onboarding (Device Flow login + anchored root key + hooks + policy sync):
-arc setup --root-key root-2026:<64-hex-ed25519-pubkey>
+vexa arc setup --root-key root-2026:<64-hex-ed25519-pubkey>
 
 # Or bootstrap administrator root trust anchor standalone (writes integrity-protected .arc/policy-state.json atomically):
-arc policy trust-init --root-key root-2026:<64-hex-ed25519-pubkey>
+vexa arc policy trust-init --root-key root-2026:<64-hex-ed25519-pubkey>
 
 # 2. Sync and verify signed organization policy against the anchored root key(s):
-arc policy sync
+vexa arc policy sync
 
 # 3. Apply an offline or server-delivered signed KeyRotationEnvelope authorized by an active root key:
-arc policy rotate-key --envelope ./rotation-2026-q4.json
+vexa arc policy rotate-key --envelope ./rotation-2026-q4.json
 ```
 
 * `policy-state.json` stores `active_keys`, permanent `revoked_key_ids`, monotonic `min_sequence` and `rotation_sequence`, and a canonical SHA-256 `state_sha256` integrity digest.
 * Any local tampering, rollback, expired envelope, untrusted key, or revoked key causes fail-closed rejection.
+
+> [!NOTE]
+> **Troubleshooting `No anchored policy trust root found`:** If `vexa doctor` or any `vexa arc` command fails with `No anchored policy trust root found`, an `.arc/signed_policy.json` file exists (in the current directory or `~/.arc/signed_policy.json`) without a matching `policy-state.json` trust store or `ARC_POLICY_TRUSTED_PUBLIC_KEYS` environment variable. Either provision the root key with `vexa arc policy trust-init --root-key <key-id:hex> -p <dir>`, set `ARC_POLICY_TRUSTED_PUBLIC_KEYS` (and `ARC_POLICY_MIN_SEQUENCE`), or remove/rename the stale `signed_policy.json`.
 
 ### Mandatory Installer Signature & Provenance Verification
 
@@ -760,14 +763,17 @@ arc trace latest --session dev-sess --export audit_evidence.json
 
 ---
 
-### `arc doctor --metrics`: Diagnostics & Runtime Health (NFR-OPS-001)
+### `vexa doctor` / `vexa doctor --metrics`: Diagnostics & Runtime Health (NFR-OPS-001)
 
-Verifies toolchain installation, adapter availability, session storage permissions, host integrations, and reports cumulative policy decision metrics:
+Verifies toolchain installation, adapter availability, policy trust state, session storage permissions, host integrations, and (with `--metrics`) cumulative policy decision metrics:
 
 ```bash
-arc doctor --metrics
-arc doctor --metrics --json
+vexa doctor
+vexa doctor --metrics
+vexa doctor --metrics --json
 ```
+
+If `vexa doctor` reports `Policy load failed: No anchored policy trust root found`, check whether `.arc/signed_policy.json` exists without `.arc/policy-state.json` or `ARC_POLICY_TRUSTED_PUBLIC_KEYS` (see [Anchored Organization Policy Trust](#anchored-organization-policy-trust-key-rotation--revocation-vexa-arc-policy)).
 
 ---
 

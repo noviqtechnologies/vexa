@@ -29,10 +29,15 @@ Vexa SCA provides a deterministic, zero-external-dependency CLI engine for local
 
 ## Scan and inspect
 
-Run a basic scan from the project root:
+Run a basic scan from the project root, or pass a target directory as a positional `[PATH]` argument (there is no `--path` flag):
 
 ```sh
+# Scan current directory
 vexa sca scan
+
+# Scan a specific project path
+vexa sca scan ./my-repo
+# Windows: vexa sca scan C:\agentcontrol
 ```
 
 A successful parse is not proof that every manifest, workspace importer, lockfile edge, or source construct was covered. Review diagnostics, identified manifests, dependency counts, and the completeness status before interpreting findings.
@@ -48,7 +53,7 @@ The scanner sends package coordinates to OSV for advisory lookup. Review that da
 The CLI exposes report formats such as JSON, SARIF, Markdown, HTML, and SBOM output; validate each artifact against the downstream consumer and schema version you use. Example for an HTML report:
 
 ```sh
-vexa-sca scan --html-file sca-report.html
+vexa sca scan --html-file sca-report.html
 ```
 
 The HTML report is intended to be self-contained, but it reflects only the scan inputs and findings actually produced; an offline report does not imply an offline-complete vulnerability database.
@@ -70,7 +75,7 @@ During evaluation, make the job non-blocking and archive outputs. Before enforce
 
 ## Remediation helper
 
-`vexa-sca fix --dry-run` is intended to preview proposals. Before applying changes, use a clean worktree and review the entire diff; then run the package manager, application tests, and build yourself. The helper may edit the root manifest and invoke package-manager lockfile regeneration. On failure, it attempts to restore captured root manifests/lockfiles, but it does not roll back `node_modules`, nested workspace files, registry effects, or arbitrary process side effects. Do not auto-merge generated changes.
+`vexa sca fix --dry-run` is intended to preview proposals. Before applying changes, use a clean worktree and review the entire diff; then run the package manager, application tests, and build yourself. The helper may edit the root manifest and invoke package-manager lockfile regeneration. On failure, it attempts to restore captured root manifests/lockfiles, but it does not roll back `node_modules`, nested workspace files, registry effects, or arbitrary process side effects. Do not auto-merge generated changes.
 
 ## Policy files
 
@@ -78,9 +83,9 @@ Policy is repository-local (`.vexa-sca` or `.vexa-sca.json`); this project does 
 
 ---
 
-## Package Manager Firewall (`vexa-sca wrap`)
+## Package Manager Firewall (`vexa sca wrap`)
 
-`vexa-sca wrap` is a **pre-installation security gate** that intercepts package manager commands, evaluates each requested package against multiple threat signals, and blocks the installation if any risk is confirmed — using zero shell interpolation (safe against shell injection).
+`vexa sca wrap` is a **pre-installation security gate** that intercepts package manager commands, evaluates each requested package against multiple threat signals, and blocks the installation if any risk is confirmed — using zero shell interpolation (safe against shell injection).
 
 ### Supported Package Managers
 
@@ -89,26 +94,26 @@ Policy is repository-local (`.vexa-sca` or `.vexa-sca.json`); this project does 
 ### Usage
 
 ```sh
-vexa-sca wrap <PACKAGE_MANAGER> [ARGS...]
+vexa sca wrap <PACKAGE_MANAGER> [ARGS...]
 ```
 
 ### Examples
 
 ```sh
 # Intercept npm install — scan all packages before allowing install
-vexa-sca wrap npm install lodash express
+vexa sca wrap npm install lodash express
 
 # Intercept pnpm add
-vexa-sca wrap pnpm add react react-dom
+vexa sca wrap pnpm add react react-dom
 
 # Intercept pip install
-vexa-sca wrap pip install flask requests
+vexa sca wrap pip install flask requests
 
 # Intercept cargo add
-vexa-sca wrap cargo add serde tokio
+vexa sca wrap cargo add serde tokio
 
 # In CI — integrate as a drop-in replacement for your package manager
-vexa-sca wrap npm ci
+vexa sca wrap npm ci
 ```
 
 ### What it checks (in order)
@@ -128,21 +133,21 @@ vexa-sca wrap npm ci
 | `2` | Invalid arguments or package manager not recognized |
 
 > [!CAUTION]
-> When `vexa-sca wrap` exits 1 (FIREWALL BLOCKED), the underlying package manager command is **never executed**. This is by design. Review the printed finding before proceeding.
+> When `vexa sca wrap` exits 1 (FIREWALL BLOCKED), the underlying package manager command is **never executed**. This is by design. Review the printed finding before proceeding.
 
 > [!NOTE]
 > Team+ authenticated mode: set `VEXA_SCA_API_KEY` to enable additional server-side supply chain checks.
 
 ---
 
-## MCP Server (`vexa-sca mcp`)
+## MCP Server (`vexa mcp`)
 
-`vexa-sca mcp` starts a **Model Context Protocol (MCP)** server over `stdin`/`stdout` using the JSON-RPC 2.0 protocol. This integrates Vexa SCA security tooling directly into AI coding assistants such as **Cursor**, **Claude Code**, **Windsurf**, and **GitHub Copilot**.
+`vexa mcp` starts the unified **Model Context Protocol (MCP)** server over `stdin`/`stdout` using the JSON-RPC 2.0 protocol. This integrates Vexa SCA and Arc security tooling directly into AI coding assistants such as **Cursor**, **Claude Code**, **Windsurf**, and **GitHub Copilot**.
 
 ### Usage
 
 ```sh
-vexa-sca mcp
+vexa mcp
 ```
 
 The server runs indefinitely, reading one JSON-RPC 2.0 request per line from `stdin` and writing one response per line to `stdout`.
@@ -207,7 +212,7 @@ Vexa SCA includes a built-in, sub-50ms local static code analyzer (`src/scanner/
 | `--secrets` | Enable hardcoded secret & credential detection (`VEXA-SEC-001` to `VEXA-SEC-005`: AWS keys, GitHub PATs, Stripe/OpenAI/Anthropic keys, Private Keys, Vexa/Socket tokens). Raw secrets are immediately redacted to `PREFIX************`. |
 | `--ingest-sarif <FILE>` | Ingest external SARIF v2.1.0 files (OpenGrep, Semgrep, Trivy, TruffleHog, CodeQL) and strip raw code snippets before export. |
 | `--upload-facts` | Write `.vexa.facts.json` (schema `2.0`) locally with zero raw source code. |
-| `VEXA_SCA_SECURITY_API_KEY` | When set in the environment (or `VEXA_SECURITY_API_KEY`, `VEXA_TOKEN` / `VEXA_API_KEY`), `vexa-sca scan` automatically enables `--sast`, `--secrets`, and uploads `.vexa.facts.json` v2.0 to Vexa Cloud. |
+| `VEXA_SCA_SECURITY_API_KEY` | When set in the environment (or `VEXA_SECURITY_API_KEY`, `VEXA_TOKEN` / `VEXA_API_KEY`), `vexa sca scan` automatically enables `--sast`, `--secrets`, and uploads `.vexa.facts.json` v2.0 to Vexa Cloud. |
 | `VEXA_CVE_SYMBOLS_PATH` | Optional path to a custom JSON map (`{ "CVE-...": ["symbol", ...] }`) overriding the embedded `data/cve_symbols.json` reachability baseline. |
 | `VEXA_POPULAR_PACKAGES_PATH` | Optional path to a custom JSON array of package names overriding the embedded `data/popular_packages.json` typosquatting baseline. |
 
@@ -225,10 +230,10 @@ The `--upload-facts` flag (and automatic cloud sync via `VEXA_SCA_SECURITY_API_K
 
 ```sh
 # Generate .vexa.facts.json alongside a normal scan
-vexa-sca scan --upload-facts
+vexa sca scan --upload-facts
 
 # Combine with other outputs
-vexa-sca scan --upload-facts --json --sarif-file results.sarif
+vexa sca scan --upload-facts --json --sarif-file results.sarif
 ```
 
 ### Output schema (`.vexa.facts.json`)
@@ -264,9 +269,9 @@ vexa-sca scan --upload-facts --json --sarif-file results.sarif
 
 ---
 
-## Package Health & Security Score (`vexa-sca score`)
+## Package Health & Security Score (`vexa sca score`)
 
-`vexa-sca score` evaluates any open-source package coordinate or local workspace directory across four core pillars:
+`vexa sca score` evaluates any open-source package coordinate or local workspace directory across four core pillars:
 1. **Supply Chain Integrity**: Typosquatting risk, preinstall/postinstall lifecycle scripts, dangerous shell execution patterns.
 2. **Vulnerability Posture**: Known CVEs, OSV advisories, and CISA Known Exploited Vulnerabilities (KEV).
 3. **Maintenance Health**: Release frequency, deprecation indicators, and ecosystem stability signals.
@@ -275,50 +280,50 @@ vexa-sca scan --upload-facts --json --sarif-file results.sarif
 ### Usage
 
 ```sh
-vexa-sca score <TARGET> [--eco <ECOSYSTEM>] [--json]
+vexa sca score <TARGET> [--eco <ECOSYSTEM>] [--json]
 ```
 
 ### Examples
 
 ```sh
 # Score an npm package
-vexa-sca score express --eco npm
+vexa sca score express --eco npm
 
 # Score a Python PyPI package
-vexa-sca score requests --eco pypi
+vexa sca score requests --eco pypi
 
 # Score a Rust crate
-vexa-sca score serde --eco crates.io
+vexa sca score serde --eco crates.io
 
 # Score the current workspace repository
-vexa-sca score .
+vexa sca score .
 
 # Output machine-parsable JSON for automation
-vexa-sca score lodash --eco npm --json
+vexa sca score lodash --eco npm --json
 ```
 
 Outputs composite score (0-100), letter grade (`A+`, `A`, `B`, `C`, `F`), pillar percentages, and actionable insights.
 
 ---
 
-## Lockfile Differential Analysis & Capability Escalation (`vexa-sca diff`)
+## Lockfile Differential Analysis & Capability Escalation (`vexa sca diff`)
 
-`vexa-sca diff` computes the delta between a base lockfile and a head lockfile (or between two Git branches in CI). Beyond simple version bumping, it scans newly added dependencies for **Supply Chain & Capability Escalation Warnings** (e.g. newly introduced packages with typosquatted names, remote network calls, or dangerous lifecycle scripts).
+`vexa sca diff` computes the delta between a base lockfile and a head lockfile (or between two Git branches in CI). Beyond simple version bumping, it scans newly added dependencies for **Supply Chain & Capability Escalation Warnings** (e.g. newly introduced packages with typosquatted names, remote network calls, or dangerous lifecycle scripts).
 
 ### Usage
 
 ```sh
-vexa-sca diff <BASE_LOCKFILE> <HEAD_LOCKFILE>
+vexa sca diff <BASE_LOCKFILE> <HEAD_LOCKFILE>
 ```
 
 ### Examples
 
 ```sh
 # Diff npm lockfiles before and after a PR
-vexa-sca diff main-package-lock.json head-package-lock.json
+vexa sca diff main-package-lock.json head-package-lock.json
 
 # Diff Cargo.lock files
-vexa-sca diff origin-Cargo.lock Cargo.lock
+vexa sca diff origin-Cargo.lock Cargo.lock
 ```
 
 ### Sample Output
