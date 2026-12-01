@@ -80,7 +80,11 @@ pub fn render_terminal_report(
     println!(
         "Dependency Cycles    : {}",
         if scan_result.has_cycles {
-            "Detected".yellow().to_string()
+            if let Some(sample) = scan_result.cycle_paths.first() {
+                format!("{} ({})", "Detected".yellow(), sample.join(" -> ").dimmed())
+            } else {
+                "Detected".yellow().to_string()
+            }
         } else {
             "None".green().to_string()
         }
@@ -159,20 +163,24 @@ pub fn render_terminal_report(
         .iter()
         .filter(|v| v.advisory_category == AdvisoryCategory::Unmaintained)
         .collect();
+    let active_sec_vulns: Vec<_> = vulns
+        .iter()
+        .filter(|v| v.advisory_category != AdvisoryCategory::Unmaintained)
+        .collect();
 
-    let crit_count = vulns
+    let crit_count = active_sec_vulns
         .iter()
         .filter(|v| v.severity.level == SeverityLevel::Critical)
         .count();
-    let high_count = vulns
+    let high_count = active_sec_vulns
         .iter()
         .filter(|v| v.severity.level == SeverityLevel::High)
         .count();
-    let med_count = vulns
+    let med_count = active_sec_vulns
         .iter()
         .filter(|v| v.severity.level == SeverityLevel::Medium)
         .count();
-    let low_count = vulns
+    let low_count = active_sec_vulns
         .iter()
         .filter(|v| v.severity.level == SeverityLevel::Low)
         .count();
@@ -206,8 +214,8 @@ pub fn render_terminal_report(
 
     println!(
         "Active Vulns Found   : {}{}",
-        if !vulns.is_empty() {
-            vulns.len().to_string().red().bold().to_string()
+        if !active_sec_vulns.is_empty() {
+            active_sec_vulns.len().to_string().red().bold().to_string()
         } else {
             "0 (Clean)".green().to_string()
         },
@@ -311,21 +319,62 @@ pub fn render_terminal_report(
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
 
-        for (idx, v) in prioritized.iter().take(3).enumerate() {
-            let reason = match v.usage_signal {
-                crate::types::UsageSignal::ImportedSource => {
-                    "Imported directly in first-party source code"
+        let mut seen_rec_pkgs = std::collections::HashSet::new();
+        let mut unique_recs = Vec::new();
+        for v in &prioritized {
+            if seen_rec_pkgs.insert((v.package.clone(), v.version.clone())) {
+                unique_recs.push(v);
+                if unique_recs.len() >= 3 {
+                    break;
                 }
-                crate::types::UsageSignal::ReferencedConfigOrScript => {
-                    "Referenced in build/dev scripts or configuration"
+            }
+        }
+
+        let consolidated_fixes: std::collections::HashMap<(String, String), String> =
+            crate::scanner::remediator::Remediator::generate_remediation(vulns)
+                .into_iter()
+                .filter_map(|r| {
+                    r.target_version
+                        .map(|tv| ((r.package, r.current_version), tv))
+                })
+                .collect();
+
+        for (idx, v) in unique_recs.into_iter().enumerate() {
+            let reason = if v
+                .reachability
+                .as_ref()
+                .is_some_and(|r| r.status == ReachabilityStatus::Reachable)
+            {
+                "Active vulnerable call-site(s) found in source code"
+            } else {
+                match v.usage_signal {
+                    crate::types::UsageSignal::ImportedSource => {
+                        if v.is_transitive {
+                            "Imported in first-party source code (transitive)"
+                        } else {
+                            "Imported directly in first-party source code"
+                        }
+                    }
+                    crate::types::UsageSignal::ReferencedConfigOrScript => {
+                        "Referenced in build/dev scripts or configuration"
+                    }
+                    crate::types::UsageSignal::NoReferenceFoundWithinScope => {
+                        "No active reference found in analyzed scope"
+                    }
+                    crate::types::UsageSignal::Unknown => "Usage analysis inconclusive",
                 }
-                crate::types::UsageSignal::NoReferenceFoundWithinScope => {
-                    "No active reference found in analyzed scope"
-                }
-                crate::types::UsageSignal::Unknown => "Usage analysis inconclusive",
             };
-            let fix = if let Some(first_fix) = v.fixed_in.first() {
-                format!("Upgrade to {}", first_fix)
+            let fix = if let Some(target) =
+                consolidated_fixes.get(&(v.package.clone(), v.version.clone()))
+            {
+                format!("Upgrade to {}", target)
+            } else if let Some(forward_fix) = select_forward_fix(&v.version, &v.fixed_in) {
+                format!("Upgrade to {}", forward_fix)
+            } else if !v.fixed_in.is_empty() {
+                format!(
+                    "No forward upgrade available (patched branches: {})",
+                    v.fixed_in.join(", ")
+                )
             } else {
                 "No patch currently published".to_string()
             };
@@ -403,9 +452,10 @@ pub fn render_terminal_report(
             );
             println!("   ID          : {} [{}]", id_display, score_str);
             println!(
-                "   Package     : {}@{} ({})",
+                "   Package     : {}@{} ({}{})",
                 v.package.magenta(),
                 v.version,
+                if v.is_dev { "Dev, " } else { "" },
                 if v.is_transitive {
                     "Transitive"
                 } else {
@@ -579,4 +629,42 @@ pub fn render_terminal_report(
     }
 
     println!("\n{}\n", "=".repeat(78));
+}
+
+/// Picks the smallest semver in `fixed_in` that is strictly greater than `current_version`.
+/// Prevents recommending a downgrade (e.g. 1.51.6 when current is 1.52.4).
+pub(crate) fn select_forward_fix(current_version: &str, fixed_in: &[String]) -> Option<String> {
+    use crate::core::semver_utils::clean_or_coerce_version;
+    let Some(cur) = clean_or_coerce_version(current_version) else {
+        return fixed_in.first().cloned();
+    };
+    let mut forward: Vec<(semver::Version, &String)> = fixed_in
+        .iter()
+        .filter_map(|f| {
+            clean_or_coerce_version(f)
+                .filter(|fv| *fv > cur)
+                .map(|fv| (fv, f))
+        })
+        .collect();
+    forward.sort_by(|a, b| a.0.cmp(&b.0));
+    forward.into_iter().next().map(|(_, s)| s.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::select_forward_fix;
+
+    #[test]
+    fn test_select_forward_fix_never_downgrades() {
+        let fixed_in = vec!["1.51.6".to_string(), "1.53.3".to_string()];
+        assert_eq!(
+            select_forward_fix("1.52.4", &fixed_in),
+            Some("1.53.3".to_string())
+        );
+        assert_eq!(
+            select_forward_fix("1.52.3", &fixed_in),
+            Some("1.53.3".to_string())
+        );
+        assert_eq!(select_forward_fix("1.54.0", &fixed_in), None);
+    }
 }

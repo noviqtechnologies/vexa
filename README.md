@@ -161,7 +161,7 @@ Vexa uses a 3-tier CLI layout designed for clarity and multi-product growth:
 
 ## Supported Ecosystems & AI Coding Hosts
 
-- **Dependency & Container Ecosystems:** Node.js (`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`), Python (`uv.lock`, `poetry.lock`, `requirements.txt`), Rust (`Cargo.lock`), Go (`go.sum`), Java Maven (`pom.xml`), and Container OS (Alpine APK, Debian/Ubuntu DPKG, Distroless).
+- **Dependency & Container Ecosystems:** Node.js (`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`), Python (`uv.lock`, `poetry.lock`, `requirements.txt`), Rust (`Cargo.lock` with feature-aware `cargo metadata` pruning & nested workspace license auditing), Go (`go.sum`), Java Maven (`pom.xml`), and Container OS (Alpine APK, Debian/Ubuntu DPKG, Distroless).
 - **AI Coding Hosts (`vexa arc host`):** Claude Code, Cursor, Codex CLI, Gemini CLI, Windsurf, GitHub Copilot, Cline, AWS Kiro, and OpenCode.
 
 ---

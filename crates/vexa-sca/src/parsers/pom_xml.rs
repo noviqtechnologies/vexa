@@ -54,8 +54,17 @@ impl PomXmlParser {
         let mut properties = HashMap::new();
         let mut managed_versions = HashMap::new();
 
-        // 1. Check parent POM relativePath if present (bounded to 1 parent hop within workspace)
-        Self::load_parent_pom(&pom_path, root, &mut properties, &mut managed_versions);
+        // 1. Check parent POM chain (local relativePath + ~/.m2/repository, bounded to 5 hops)
+        let mut parent_coords: Option<(String, String, String)> = None;
+        if let Some(parent_node) = Self::find_child(root, "parent") {
+            let pg = Self::child_text(parent_node, "groupId");
+            let pa = Self::child_text(parent_node, "artifactId");
+            let pv = Self::child_text(parent_node, "version");
+            if let (Some(g), Some(a), Some(v)) = (pg, pa, pv) {
+                parent_coords = Some((g, a, v));
+            }
+        }
+        Self::load_parent_pom(&pom_path, root, &mut properties, &mut managed_versions, 0);
 
         // 2. Load current POM properties
         Self::extract_properties(root, &mut properties);
@@ -85,7 +94,7 @@ impl PomXmlParser {
         properties.insert("project.artifactId".to_string(), root_artifact.clone());
         properties.insert("artifactId".to_string(), root_artifact.clone());
 
-        // 3. Load dependencyManagement from current POM
+        // 3. Load dependencyManagement from current POM (including BOM imports from ~/.m2)
         Self::extract_dependency_management(root, &properties, &mut managed_versions);
 
         let root_pkg = PkgInfo::new(root_artifact, root_version, "Maven");
@@ -96,6 +105,14 @@ impl PomXmlParser {
                 version: "pom.xml".to_string(),
             },
         );
+
+        // 3b. Try `mvn dependency:tree` if Maven/mvnw is available and not disabled.
+        // This resolves full parent BOMs, properties, exclusions, and transitive trees.
+        if Self::try_populate_via_mvn(&project_dir, &pom_path, &mut graph) {
+            return Ok(graph);
+        }
+
+        let mut direct_coords_for_m2: Vec<(String, String, String, String)> = Vec::new();
 
         // 4. Parse <dependencies> directly under <project> (excluding <dependencyManagement>)
         if let Some(deps_node) = Self::find_child(root, "dependencies") {
@@ -120,6 +137,16 @@ impl PomXmlParser {
                     {
                         if let Some(mv) = managed_versions.get(&(gid.clone(), aid.clone())) {
                             version = Some(mv.clone());
+                        } else if let Some((ref pg, ref pa, ref pv)) = parent_coords {
+                            // Spring Boot parent BOM: spring-boot-* starters share the parent version
+                            if pg == "org.springframework.boot"
+                                && (pa == "spring-boot-starter-parent"
+                                    || pa == "spring-boot-dependencies")
+                                && gid == "org.springframework.boot"
+                                && aid.starts_with("spring-boot")
+                            {
+                                version = Some(pv.clone());
+                            }
                         }
                     }
                     let ver_str = version.unwrap_or_else(|| "unresolved".to_string());
@@ -132,14 +159,36 @@ impl PomXmlParser {
                         node_id.clone(),
                         pkg_info.id,
                         NodeInfo {
-                            scope,
+                            scope: scope.clone(),
                             path: None,
                             integrity: None,
                         },
                     );
 
                     let _ = graph.add_edge(&graph.root_node_id.clone(), &node_id);
+
+                    if ver_str != "unresolved" && scope != "test" {
+                        direct_coords_for_m2.push((gid, aid, ver_str, node_id));
+                    }
                 }
+            }
+        }
+
+        // 5. Fallback transitive resolution from local ~/.m2/repository if present
+        if let Some(m2_repo) = Self::m2_repository_dir() {
+            let mut visited_poms = std::collections::HashSet::new();
+            for (gid, aid, ver, parent_node_id) in direct_coords_for_m2 {
+                Self::resolve_m2_transitives(
+                    &m2_repo,
+                    &gid,
+                    &aid,
+                    &ver,
+                    &parent_node_id,
+                    &managed_versions,
+                    &mut graph,
+                    &mut visited_poms,
+                    0,
+                );
             }
         }
 
@@ -264,8 +313,35 @@ impl PomXmlParser {
                         .map(|a| Self::interpolate(&a, properties));
                     let ver =
                         Self::child_text(dep, "version").map(|v| Self::interpolate(&v, properties));
+                    let scope = Self::child_text(dep, "scope")
+                        .map(|s| Self::interpolate(&s, properties));
+                    let dep_type = Self::child_text(dep, "type")
+                        .map(|t| Self::interpolate(&t, properties));
                     if let (Some(g), Some(a), Some(v)) = (gid, aid, ver) {
-                        managed_versions.insert((g, a), v);
+                        if scope.as_deref() == Some("import")
+                            && dep_type.as_deref() == Some("pom")
+                        {
+                            if let Some(m2) = Self::m2_repository_dir() {
+                                if let Some(bom_path) = Self::m2_pom_path(&m2, &g, &a, &v) {
+                                    if let Ok(bom_content) = fs::read_to_string(&bom_path) {
+                                        if bom_content.len() <= crate::parsers::MAX_MANIFEST_SIZE_BYTES {
+                                            if let Ok(bom_doc) = Document::parse(&bom_content) {
+                                                let bom_root = bom_doc.root_element();
+                                                let mut bom_props = properties.clone();
+                                                Self::extract_properties(bom_root, &mut bom_props);
+                                                Self::extract_dependency_management(
+                                                    bom_root,
+                                                    &bom_props,
+                                                    managed_versions,
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            managed_versions.entry((g, a)).or_insert(v);
+                        }
                     }
                 }
             }
@@ -277,25 +353,297 @@ impl PomXmlParser {
         root: Node<'_, '_>,
         properties: &mut HashMap<String, String>,
         managed_versions: &mut HashMap<(String, String), String>,
+        depth: usize,
     ) {
+        if depth >= 5 {
+            return;
+        }
         if let Some(parent_node) = Self::find_child(root, "parent") {
             let rel_path = Self::child_text(parent_node, "relativePath")
                 .unwrap_or_else(|| "../pom.xml".to_string());
-            let parent_pom_path = pom_path.parent().unwrap_or(Path::new(".")).join(&rel_path);
-            if parent_pom_path.is_file() {
-                if let Ok(parent_content) = fs::read_to_string(&parent_pom_path) {
-                    if let Ok(parent_doc) = Document::parse(&parent_content) {
-                        let parent_root = parent_doc.root_element();
-                        Self::extract_properties(parent_root, properties);
-                        Self::extract_dependency_management(
-                            parent_root,
-                            properties,
-                            managed_versions,
-                        );
+            let local_parent = pom_path.parent().unwrap_or(Path::new(".")).join(&rel_path);
+            let parent_pom_path = if local_parent.is_file() {
+                Some(local_parent)
+            } else if let (Some(pg), Some(pa), Some(pv)) = (
+                Self::child_text(parent_node, "groupId"),
+                Self::child_text(parent_node, "artifactId"),
+                Self::child_text(parent_node, "version"),
+            ) {
+                Self::m2_repository_dir().and_then(|m2| Self::m2_pom_path(&m2, &pg, &pa, &pv))
+            } else {
+                None
+            };
+
+            if let Some(pp) = parent_pom_path {
+                if let Ok(parent_content) = fs::read_to_string(&pp) {
+                    if parent_content.len() <= crate::parsers::MAX_MANIFEST_SIZE_BYTES {
+                        if let Ok(parent_doc) = Document::parse(&parent_content) {
+                            let parent_root = parent_doc.root_element();
+                            Self::load_parent_pom(
+                                &pp,
+                                parent_root,
+                                properties,
+                                managed_versions,
+                                depth + 1,
+                            );
+                            Self::extract_properties(parent_root, properties);
+                            Self::extract_dependency_management(
+                                parent_root,
+                                properties,
+                                managed_versions,
+                            );
+                        }
                     }
                 }
             }
         }
+    }
+
+    fn m2_repository_dir() -> Option<std::path::PathBuf> {
+        if let Some(m2_home) = std::env::var_os("MAVEN_USER_HOME") {
+            let repo = std::path::PathBuf::from(m2_home).join("repository");
+            if repo.is_dir() {
+                return Some(repo);
+            }
+        }
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(std::path::PathBuf::from)?;
+        let repo = home.join(".m2").join("repository");
+        if repo.is_dir() {
+            Some(repo)
+        } else {
+            None
+        }
+    }
+
+    fn is_safe_coord_segment(s: &str) -> bool {
+        !s.is_empty()
+            && !s.contains("..")
+            && !s.contains('/')
+            && !s.contains('\\')
+            && !s.contains('\0')
+    }
+
+    fn m2_pom_path(
+        m2_repo: &Path,
+        group_id: &str,
+        artifact_id: &str,
+        version: &str,
+    ) -> Option<std::path::PathBuf> {
+        if !Self::is_safe_coord_segment(group_id)
+            || !Self::is_safe_coord_segment(artifact_id)
+            || !Self::is_safe_coord_segment(version)
+        {
+            return None;
+        }
+        let mut path = m2_repo.to_path_buf();
+        for seg in group_id.split('.') {
+            if seg.is_empty() {
+                return None;
+            }
+            path.push(seg);
+        }
+        path.push(artifact_id);
+        path.push(version);
+        path.push(format!("{}-{}.pom", artifact_id, version));
+        if path.is_file() {
+            Some(path)
+        } else {
+            None
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_m2_transitives(
+        m2_repo: &Path,
+        group_id: &str,
+        artifact_id: &str,
+        version: &str,
+        parent_node_id: &str,
+        parent_managed: &HashMap<(String, String), String>,
+        graph: &mut DepGraph,
+        visited: &mut std::collections::HashSet<String>,
+        depth: usize,
+    ) {
+        if depth >= 4 {
+            return;
+        }
+        let key = format!("{}:{}@{}", group_id, artifact_id, version);
+        if !visited.insert(key) {
+            return;
+        }
+        let Some(pom_path) = Self::m2_pom_path(m2_repo, group_id, artifact_id, version) else {
+            return;
+        };
+        let Ok(content) = fs::read_to_string(&pom_path) else {
+            return;
+        };
+        if content.len() > crate::parsers::MAX_MANIFEST_SIZE_BYTES {
+            return;
+        }
+        let Ok(doc) = Document::parse(&content) else {
+            return;
+        };
+        let root = doc.root_element();
+        let mut props = HashMap::new();
+        let mut managed = parent_managed.clone();
+        Self::load_parent_pom(&pom_path, root, &mut props, &mut managed, 0);
+        Self::extract_properties(root, &mut props);
+        props.insert("project.version".to_string(), version.to_string());
+        props.insert("project.groupId".to_string(), group_id.to_string());
+        props.insert("project.artifactId".to_string(), artifact_id.to_string());
+        Self::extract_dependency_management(root, &props, &mut managed);
+
+        if let Some(deps_node) = Self::find_child(root, "dependencies") {
+            for dep in deps_node
+                .children()
+                .filter(|n| n.is_element() && n.tag_name().name() == "dependency")
+            {
+                if Self::child_text(dep, "optional").as_deref() == Some("true") {
+                    continue;
+                }
+                let scope = Self::child_text(dep, "scope")
+                    .map(|s| Self::interpolate(&s, &props))
+                    .unwrap_or_else(|| "compile".to_string());
+                if scope == "test" || scope == "provided" {
+                    continue;
+                }
+                let Some(gid) =
+                    Self::child_text(dep, "groupId").map(|g| Self::interpolate(&g, &props))
+                else {
+                    continue;
+                };
+                let Some(aid) =
+                    Self::child_text(dep, "artifactId").map(|a| Self::interpolate(&a, &props))
+                else {
+                    continue;
+                };
+                let ver = Self::child_text(dep, "version")
+                    .map(|v| Self::interpolate(&v, &props))
+                    .or_else(|| managed.get(&(gid.clone(), aid.clone())).cloned());
+                let Some(ver_str) = ver.filter(|v| !v.is_empty() && !v.contains("${")) else {
+                    continue;
+                };
+
+                let full_name = format!("{}:{}", gid, aid);
+                let pkg_info = PkgInfo::new(&full_name, &ver_str, "Maven");
+                graph.add_pkg(pkg_info.clone());
+
+                let child_node_id = format!("maven:{}@{}", full_name, ver_str);
+                graph.add_node(
+                    child_node_id.clone(),
+                    pkg_info.id,
+                    NodeInfo {
+                        scope: "prod".to_string(),
+                        path: None,
+                        integrity: None,
+                    },
+                );
+                let _ = graph.add_edge(parent_node_id, &child_node_id);
+
+                Self::resolve_m2_transitives(
+                    m2_repo,
+                    &gid,
+                    &aid,
+                    &ver_str,
+                    &child_node_id,
+                    &managed,
+                    graph,
+                    visited,
+                    depth + 1,
+                );
+            }
+        }
+    }
+
+    fn try_populate_via_mvn(project_dir: &Path, pom_path: &Path, graph: &mut DepGraph) -> bool {
+        if std::env::var_os("VEXA_DISABLE_MVN").is_some()
+            || std::env::var_os("VEXA_OFFLINE_MAVEN").is_some()
+        {
+            return false;
+        }
+        let wrapper_name = if cfg!(windows) { "mvnw.cmd" } else { "mvnw" };
+        let mvn_cmd = if project_dir.join(wrapper_name).is_file() {
+            project_dir.join(wrapper_name)
+        } else {
+            std::path::PathBuf::from(if cfg!(windows) { "mvn.cmd" } else { "mvn" })
+        };
+
+        let output = std::process::Command::new(&mvn_cmd)
+            .current_dir(project_dir)
+            .arg("-f")
+            .arg(pom_path)
+            .args(["dependency:tree", "-DoutputType=text", "-B", "-ntp", "-q"])
+            .output();
+
+        let Ok(out) = output else {
+            return false;
+        };
+        if !out.status.success() {
+            return false;
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        Self::parse_mvn_dependency_tree(&stdout, graph)
+    }
+
+    /// Parses standard `mvn dependency:tree` text output into `graph`.
+    pub fn parse_mvn_dependency_tree(output: &str, graph: &mut DepGraph) -> bool {
+        let mut stack: Vec<(usize, String)> = vec![(0, graph.root_node_id.clone())];
+        let mut added = 0usize;
+
+        for raw_line in output.lines() {
+            let line = raw_line.strip_prefix("[INFO] ").unwrap_or(raw_line);
+            let Some(marker_pos) = line.find("+- ").or_else(|| line.find("\\- ")) else {
+                continue;
+            };
+            let depth = (marker_pos / 3) + 1;
+            let coord = line[marker_pos + 3..].trim();
+            // Format: groupId:artifactId:packaging:version:scope (or with classifier: 6 parts)
+            let parts: Vec<&str> = coord.split(':').collect();
+            if parts.len() < 5 {
+                continue;
+            }
+            let gid = parts[0].trim();
+            let aid = parts[1].trim();
+            let (ver, scope) = if parts.len() >= 6 {
+                (parts[4].trim(), parts[5].trim())
+            } else {
+                (parts[3].trim(), parts[4].trim())
+            };
+            if gid.is_empty() || aid.is_empty() || ver.is_empty() {
+                continue;
+            }
+
+            while stack.last().is_some_and(|(d, _)| *d >= depth) {
+                stack.pop();
+            }
+            let parent_id = stack
+                .last()
+                .map(|(_, id)| id.clone())
+                .unwrap_or_else(|| graph.root_node_id.clone());
+
+            let full_name = format!("{}:{}", gid, aid);
+            let pkg_info = PkgInfo::new(&full_name, ver, "Maven");
+            graph.add_pkg(pkg_info.clone());
+
+            let node_id = format!("maven:{}@{}", full_name, ver);
+            let mapped_scope = if scope == "test" { "test" } else { "prod" };
+            graph.add_node(
+                node_id.clone(),
+                pkg_info.id,
+                NodeInfo {
+                    scope: mapped_scope.to_string(),
+                    path: None,
+                    integrity: None,
+                },
+            );
+            let _ = graph.add_edge(&parent_id, &node_id);
+            stack.push((depth, node_id));
+            added += 1;
+        }
+
+        added > 0
     }
 }
 
@@ -376,6 +724,47 @@ mod tests {
             .find(|p| p.name == "commons-io:commons-io")
             .unwrap();
         assert_eq!(commons.version, "2.11.0");
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_spring_boot_parent_version_inheritance_and_safe_coords() {
+        let temp_dir = std::env::temp_dir().join(format!("vexa_test_sb_parent_{}", std::process::id()));
+        fs::create_dir_all(&temp_dir).unwrap();
+        let pom_path = temp_dir.join("pom.xml");
+        fs::write(
+            &pom_path,
+            r#"<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-parent</artifactId>
+    <version>2.1.13.RELEASE</version>
+  </parent>
+  <groupId>com.acme</groupId>
+  <artifactId>demo</artifactId>
+  <dependencies>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-web</artifactId>
+    </dependency>
+  </dependencies>
+</project>"#,
+        )
+        .unwrap();
+
+        let graph = PomXmlParser::parse(&temp_dir).expect("should parse spring boot parent pom");
+        let pkgs = graph.get_all_pkgs();
+        let web = pkgs
+            .iter()
+            .find(|p| p.name == "org.springframework.boot:spring-boot-starter-web")
+            .unwrap();
+        assert_eq!(web.version, "2.1.13.RELEASE");
+
+        assert!(!PomXmlParser::is_safe_coord_segment("../evil"));
+        assert!(!PomXmlParser::is_safe_coord_segment("a/b"));
+        assert!(PomXmlParser::is_safe_coord_segment("org.springframework.boot"));
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

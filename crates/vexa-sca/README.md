@@ -318,10 +318,10 @@ Vexa SCA automatically identifies project manifests, lockfiles, and container im
 | Ecosystem | Supported Files | Support Tier & Maturity | Detection & Features |
 | :--- | :--- | :--- | :--- |
 | **Node.js / JavaScript / TypeScript** | `package-lock.json` (v2, v3)<br>`npm-shrinkwrap.json`<br>`pnpm-lock.yaml` (v5, v6, v9) | **Tier 1: GA / Production Ready (P0)** | Full dependency graph, deep-path transitive DFS, AST repository usage signals, same-major remediation with byte-for-byte rollback, SARIF/SBOM exports |
-| **Python** | `requirements.txt` | **Tier 2: Experimental / Preview (P2)** | Unpinned requirements preserved as `*` (no guessing), basic lexical import detection |
+| **Python** | `uv.lock`, `poetry.lock`, `Pipfile.lock`, `requirements.txt` | **Tier 2: Experimental / Preview (P2)** | PEP 503 package name normalization, PEP 440 lower-bound resolution (`>=`, `~=`, `>`) with `*` fallback only when unbounded, `rustpython-parser` AST reachability with nearest-ancestor manifest scoping |
 | **Java** | `pom.xml` | **Tier 2: Experimental / Preview (P2)** | Maven XML coordinate parsing, unresolved versions flagged accurately |
-| **Yarn v1** | `yarn.lock` | **Tier 2: Experimental / Preview (P2)** | Yarn v1 lockfile resolution |
-| **Go** | `go.sum`, `go.mod` | **Tier 2: Experimental / Preview (P2)** | Go modules dependency tree, version extraction |
+| **Yarn (v1 & Berry v2–v4)** | `yarn.lock` | **Tier 1: GA / Production Ready (P0)** | Yarn v1 & Berry lockfile resolution, `resolutions` edge linking, and `prod`/`dev` scope propagation |
+| **Go** | `go.sum`, `go.mod` | **Tier 2: Experimental / Preview (P2)** | Direct & transitive dependency resolution (`go.mod` + source-hashed `go.sum` entries), `replace`/`exclude` directives, subpackage/symbol-level reachability |
 | **Rust** | `Cargo.lock` | **Tier 2: Experimental / Preview (P2)** | TOML package blocks, workspace dependency resolution |
 | **Container & OS Packages** | Alpine (`apk`), Debian/Ubuntu (`dpkg`), Dockerfile, `.tar`/`.tar.gz` | **Tier 2: Experimental / Preview (P2)** | Distribution auto-detection, OS package vulnerability auditing |
 
@@ -496,7 +496,7 @@ Categorize dependencies by open source license metadata and intellectual propert
 - **Strong Copyleft**: GPL-2.0/3.0, AGPL-3.0, SSPL, EUPL.
 
 > [!NOTE]
-> **Metadata Resolution & Legal Disclaimer**: License discovery extracts declared license identifiers from manifests, lockfiles, and local package files. When license fields are absent or unresolved, packages are categorized as `UNKNOWN`. This scanner surfaces detected metadata only and does not provide legal advice or certify commercial distribution safety.
+> **Metadata Resolution & Legal Disclaimer**: License discovery extracts declared license identifiers from manifests, lockfiles, local package files (`node_modules`, `vendor/`), cross-platform Go module caches (`GOMODCACHE` / `GOPATH/pkg/mod`), cached npm registry metadata (`npm_licenses_v1.json`), and cached PyPI JSON metadata (`pypi_licenses_v1.json`) when local metadata is absent. When license fields are absent or unresolved, packages are categorized as `UNKNOWN`. This scanner surfaces detected metadata only and does not provide legal advice or certify commercial distribution safety.
 
 ```bash
 vexa-sca licenses ./my-project
@@ -633,11 +633,11 @@ Vexa SCA v2.0 includes a **static supply chain behavioral analyzer** that scans 
 | SC-007 | `sensitive_filesystem_access` | 🔴 Critical | Reads host credential files: `.ssh/id_rsa`, `.aws/credentials`, `.kube/config`, `/etc/shadow`, `/proc/self/mem` |
 | SC-008 | `trojan_source_bidi` | 🔴 Critical | Unicode Bidirectional Override characters (U+202A–U+202E, U+2066–U+2069) in source files (CVE-2021-42574) |
 | SC-009 | `unpinned_git_or_http_tarball` | 🟠 Medium | Lockfile dependency resolves from unpinned `git+ssh://`, `git+https://`, or plain `http://` URL (non-registry source) |
-| SC-010 | `typosquat_top_10k` | 🔴 High | Package name within Damerau-Levenshtein edit distance ≤ 1 from a curated popular-package list (e.g. `loadsh` → `lodash`) |
+| SC-010 | `typosquat_top_10k` | 🔴 High | Package name within Damerau-Levenshtein edit distance ≤ 1 (on popular names ≥ 5 chars), homoglyph confusable, or non-generic `<prefix>-<popular>` scope confusion against a curated popular-package list (e.g. `loadsh` → `lodash`, `evil-lodash` → `lodash`) |
 | SC-011 | `native_addon_binary_blob` | 🟠 Medium | Repository contains precompiled native binary blobs: `.node`, `.dylib`, `.so`, `.dll`, `.exe` files |
 | SC-012 | `crypto_miner_stratum` | 🔴 Critical | Cryptocurrency miner signatures: `stratum+tcp://`, `stratum+ssl://`, `xmrig`, `cryptonight` |
 | SC-013 | `reverse_shell_signature` | 🔴 Critical | Reverse shell patterns: `/bin/bash -i`, `bash -i >& /dev/tcp/`, `nc -e`, `sh -i >& /dev/tcp/`, `pty.spawn('/bin/bash')` |
-| SC-014 | `github_actions_unpinned_ref` | 🔴 High | GitHub Actions `uses:` references not pinned to immutable 40-hex-char commit SHA (e.g. `@v2`, `@main`, `@latest`); dangerous `pull_request_target` + head checkout |
+| SC-014 | `github_actions_unpinned_ref` | 🟠 Medium / 🔴 High | GitHub Actions `uses:` (including `- uses:` list items) not pinned to immutable 40-hex-char commit SHA (ignoring inline `# vX` comments); dangerous `pull_request_target` + head checkout |
 | SC-015 | `mcp_unsafe_tool_config` | 🔴 High | MCP server config (`mcp.json`, `.mcp.json`, `claude_desktop_config.json`, `.claude/mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.claude.json`, `.windsurf/mcp.json`, `opencode.json`) executes unpinned `npx -y` / `uvx`, connects over unencrypted remote `http://`, or grants unrestricted host filesystem root (`/`, `C:\`) |
 | SC-016 | `ai_instruction_prompt_injection` | 🔴 Critical | AI coding agent instruction & skill files (`CLAUDE.md`, `.cursorrules`, `.windsurfrules`, `AGENTS.md`, `SKILL.md`, `.cursor/rules/*.mdc`) contain hidden BiDi / zero-width / tag Unicode or covert prompt-injection / credential-exfiltration directives |
 | SC-017 | `slopsquat_low_reputation_package` | 🔴 High | Pre-install package firewall (`vexa-sca wrap`) detects newly registered (`<14 days`) or low-download (`<500`) packages within edit distance ≤2 of popular packages |

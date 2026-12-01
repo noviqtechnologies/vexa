@@ -116,15 +116,14 @@ impl DepGraph {
         Ok(())
     }
 
-    /// Merges another dependency graph (e.g. from a monorepo subproject) into this graph.
+    /// Merges another dependency graph (e.g. from a monorepo subproject or second ecosystem)
+    /// into this graph while preserving its subproject root boundary.
     pub fn merge(&mut self, other: &DepGraph) {
-        // 1. Merge packages (skipping other's synthetic root package)
+        // 1. Merge packages (including other's root_pkg so subproject root can be rendered in paths)
         for (pkg_id, pkg) in &other.pkgs {
-            if pkg_id != &other.root_pkg.id {
-                self.pkgs
-                    .entry(pkg_id.clone())
-                    .or_insert_with(|| pkg.clone());
-            }
+            self.pkgs
+                .entry(pkg_id.clone())
+                .or_insert_with(|| pkg.clone());
         }
 
         // 2. Merge nodes (excluding other's root node)
@@ -136,21 +135,41 @@ impl DepGraph {
             }
         }
 
-        // 3. Connect other's direct dependencies to self's root node
+        // 3. Create a subproject root node for `other` under `self.root_node_id`
+        let base_sub_id = format!("subproject:{}", other.root_pkg.id);
+        let mut sub_root_id = base_sub_id.clone();
+        let mut idx = 1usize;
+        while self.nodes.contains_key(&sub_root_id) {
+            sub_root_id = format!("{}#{}", base_sub_id, idx);
+            idx += 1;
+        }
+
+        self.add_node(
+            sub_root_id.clone(),
+            other.root_pkg.id.clone(),
+            NodeInfo {
+                scope: "subproject_root".to_string(),
+                path: None,
+                integrity: None,
+            },
+        );
+        let root_id = self.root_node_id.clone();
+        let _ = self.add_edge(&root_id, &sub_root_id);
+
+        // 4. Connect other's direct dependencies to the subproject root node
         if let Some(other_root) = other.nodes.get(&other.root_node_id) {
-            let root_id = self.root_node_id.clone();
             for dep in &other_root.deps {
-                let _ = self.add_edge(&root_id, dep);
+                let _ = self.add_edge(&sub_root_id, dep);
             }
         }
 
-        // 4. Merge parent relationships
+        // 5. Merge parent relationships, remapping other's root_node_id -> sub_root_id
         for (node_id, parent_set) in &other.parents {
             if node_id != &other.root_node_id {
                 let entry = self.parents.entry(node_id.clone()).or_default();
                 for p in parent_set {
                     if p == &other.root_node_id {
-                        entry.insert(self.root_node_id.clone());
+                        entry.insert(sub_root_id.clone());
                     } else {
                         entry.insert(p.clone());
                     }
@@ -168,9 +187,23 @@ impl DepGraph {
     }
 
     pub fn get_all_pkgs(&self) -> Vec<PkgInfo> {
+        // Exclude synthetic root and subproject_root-only packages from vulnerability scanning
+        let mut normal_pkg_ids = HashSet::new();
+        let mut subproject_pkg_ids = HashSet::new();
+        for node in self.nodes.values() {
+            if node.info.scope == "subproject_root" {
+                subproject_pkg_ids.insert(node.pkg_id.as_str());
+            } else if node.node_id != self.root_node_id {
+                normal_pkg_ids.insert(node.pkg_id.as_str());
+            }
+        }
         self.pkgs
             .values()
-            .filter(|p| p.id != self.root_pkg.id)
+            .filter(|p| {
+                p.id != self.root_pkg.id
+                    && !(subproject_pkg_ids.contains(p.id.as_str())
+                        && !normal_pkg_ids.contains(p.id.as_str()))
+            })
             .cloned()
             .collect()
     }
@@ -193,35 +226,69 @@ impl DepGraph {
             None => return false,
         };
 
-        let direct_dep_pkg_ids: HashSet<String> = root_node
-            .deps
-            .iter()
-            .filter_map(|dep_id| self.nodes.get(dep_id).map(|n| n.pkg_id.clone()))
-            .collect();
+        let mut direct_dep_pkg_ids: HashSet<String> = HashSet::new();
+
+        // Direct children of main root (excluding subproject_root wrapper nodes and indirect)
+        for dep_id in &root_node.deps {
+            if let Some(n) = self.nodes.get(dep_id) {
+                if n.info.scope == "subproject_root" {
+                    // Direct children of a subproject root are direct dependencies of that subproject
+                    for sub_dep_id in &n.deps {
+                        if let Some(sub_n) = self.nodes.get(sub_dep_id) {
+                            if sub_n.info.scope != "indirect" && sub_n.info.scope != "subproject_root"
+                            {
+                                direct_dep_pkg_ids.insert(sub_n.pkg_id.clone());
+                            }
+                        }
+                    }
+                } else if n.info.scope != "indirect" {
+                    direct_dep_pkg_ids.insert(n.pkg_id.clone());
+                }
+            }
+        }
 
         !direct_dep_pkg_ids.contains(pkg_id)
+    }
+
+    /// Returns true if all resolved nodes for `pkg_id` in the dependency graph are marked `dev`.
+    pub fn is_dev_only(&self, pkg_id: &str) -> bool {
+        let node_ids = self.get_pkg_node_ids(pkg_id);
+        if node_ids.is_empty() {
+            return false;
+        }
+        node_ids.iter().all(|nid| {
+            self.nodes
+                .get(nid)
+                .map(|n| n.info.scope == "dev")
+                .unwrap_or(false)
+        })
     }
 
     pub fn pkg_paths_to_root(&self, pkg_id: &str, limit: usize) -> Vec<Vec<PkgInfo>> {
         let target_node_ids = self.get_pkg_node_ids(pkg_id);
         let mut all_paths = Vec::new();
+        let per_node_cap = limit.max(8);
 
         for target_node_id in target_node_ids {
-            let remaining = limit.saturating_sub(all_paths.len());
-            if remaining == 0 {
-                break;
-            }
-            let paths = self.find_paths_to_root_dfs(&target_node_id, remaining);
-            for p in paths {
-                all_paths.push(p);
-                if all_paths.len() >= limit {
-                    break;
+            let paths = self.find_paths_to_root_dfs(&target_node_id, per_node_cap);
+            for mut p in paths {
+                // If path enters through a subproject_root node, strip the outer workspace root
+                // so cross-ecosystem paths start cleanly at their own manifest root.
+                if p.len() >= 3 && p[0] == self.root_node_id {
+                    if let Some(second) = self.nodes.get(&p[1]) {
+                        if second.info.scope == "subproject_root" {
+                            p.remove(0);
+                        }
+                    }
                 }
-            }
-            if all_paths.len() >= limit {
-                break;
+                all_paths.push(p);
             }
         }
+
+        // Sort shortest paths first so direct dependencies are always shown before deep transitive paths
+        all_paths.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+        all_paths.dedup();
+        all_paths.truncate(limit);
 
         all_paths
             .into_iter()
@@ -337,6 +404,73 @@ impl DepGraph {
 
         in_stack.remove(node_id);
         false
+    }
+
+    /// Returns up to `max_cycles` human-readable dependency cycle paths (`name@version` chains).
+    pub fn find_cycles(&self, max_cycles: usize) -> Vec<Vec<String>> {
+        let mut visited = HashSet::new();
+        let mut in_stack = HashSet::new();
+        let mut stack = Vec::new();
+        let mut cycles = Vec::new();
+
+        for node_id in self.nodes.keys() {
+            if cycles.len() >= max_cycles {
+                break;
+            }
+            if !visited.contains(node_id) {
+                self.find_cycles_dfs(node_id, &mut visited, &mut in_stack, &mut stack, &mut cycles, max_cycles);
+            }
+        }
+
+        cycles
+    }
+
+    fn find_cycles_dfs(
+        &self,
+        node_id: &str,
+        visited: &mut HashSet<String>,
+        in_stack: &mut HashSet<String>,
+        stack: &mut Vec<String>,
+        cycles: &mut Vec<Vec<String>>,
+        max_cycles: usize,
+    ) {
+        if cycles.len() >= max_cycles {
+            return;
+        }
+        visited.insert(node_id.to_string());
+        in_stack.insert(node_id.to_string());
+        stack.push(node_id.to_string());
+
+        if let Some(node) = self.nodes.get(node_id) {
+            for dep_id in &node.deps {
+                if cycles.len() >= max_cycles {
+                    break;
+                }
+                if !visited.contains(dep_id) {
+                    self.find_cycles_dfs(dep_id, visited, in_stack, stack, cycles, max_cycles);
+                } else if in_stack.contains(dep_id) {
+                    if let Some(pos) = stack.iter().position(|id| id == dep_id) {
+                        let mut cycle: Vec<String> = stack[pos..]
+                            .iter()
+                            .map(|id| {
+                                self.nodes
+                                    .get(id)
+                                    .and_then(|n| self.pkgs.get(&n.pkg_id))
+                                    .map(|p| format!("{}@{}", p.name, p.version))
+                                    .unwrap_or_else(|| id.clone())
+                            })
+                            .collect();
+                        if let Some(first) = cycle.first().cloned() {
+                            cycle.push(first);
+                        }
+                        cycles.push(cycle);
+                    }
+                }
+            }
+        }
+
+        stack.pop();
+        in_stack.remove(node_id);
     }
 
     pub fn to_json(&self) -> serde_json::Value {
@@ -625,5 +759,53 @@ mod tests {
         assert!(json["graph"]["rootNodeId"].is_string());
         assert!(json["graph"]["nodes"].is_array());
         assert!(json["pkgs"].is_array());
+    }
+
+    #[test]
+    fn test_dep_graph_is_dev_only() {
+        let root = PkgInfo::new("app", "1.0.0", "npm");
+        let mut graph = DepGraph::new(
+            root,
+            PkgManagerInfo {
+                name: "npm".into(),
+                version: "3".into(),
+            },
+        );
+        let dev_pkg = PkgInfo::new("vitest", "4.0.0", "npm");
+        let mixed_pkg = PkgInfo::new("lodash", "4.17.21", "npm");
+        graph.add_pkg(dev_pkg.clone());
+        graph.add_pkg(mixed_pkg.clone());
+
+        graph.add_node(
+            "npm:node_modules/vitest@4.0.0".into(),
+            dev_pkg.id.clone(),
+            NodeInfo {
+                scope: "dev".into(),
+                path: None,
+                integrity: None,
+            },
+        );
+        graph.add_node(
+            "npm:node_modules/lodash@4.17.21".into(),
+            mixed_pkg.id.clone(),
+            NodeInfo {
+                scope: "prod".into(),
+                path: None,
+                integrity: None,
+            },
+        );
+        graph.add_node(
+            "npm:node_modules/vitest/node_modules/lodash@4.17.21".into(),
+            mixed_pkg.id.clone(),
+            NodeInfo {
+                scope: "dev".into(),
+                path: None,
+                integrity: None,
+            },
+        );
+
+        assert!(graph.is_dev_only(&dev_pkg.id));
+        assert!(!graph.is_dev_only(&mixed_pkg.id));
+        assert!(!graph.is_dev_only("npm:missing@0.0.0"));
     }
 }

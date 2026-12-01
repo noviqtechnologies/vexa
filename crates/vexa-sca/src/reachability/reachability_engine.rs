@@ -62,6 +62,20 @@ static PY_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
 static PY_FROM_RE: std::sync::LazyLock<Regex> =
     std::sync::LazyLock::new(|| Regex::new(r#"^from\s+([a-zA-Z0-9_]+)\s+import\s+(.+)"#).unwrap());
 
+fn ecosystem_to_language(
+    ecosystem: &str,
+) -> Option<crate::reachability::workspace_index::SourceLanguage> {
+    use crate::reachability::workspace_index::SourceLanguage;
+    match ecosystem.to_ascii_lowercase().as_str() {
+        "crates.io" | "rust" | "cargo" => Some(SourceLanguage::Rust),
+        "go" => Some(SourceLanguage::Go),
+        "npm" | "javascript" | "typescript" => Some(SourceLanguage::JavaScriptOrTypeScript),
+        "pypi" | "python" => Some(SourceLanguage::Python),
+        "maven" | "gradle" | "java" => Some(SourceLanguage::Java),
+        _ => None,
+    }
+}
+
 pub fn is_test_path(rel_path: &str) -> bool {
     let s = rel_path.to_lowercase().replace('\\', "/");
     let name = s.rsplit('/').next().unwrap_or(&s);
@@ -316,41 +330,107 @@ impl ReachabilityEngine {
         &self,
         vuln: &VulnerabilityFinding,
     ) -> (ReachabilityResult, UsageSignal) {
-        let target_functions: Option<Vec<String>> = if let Some(cve) = &vuln.cve {
-            self.external_vuln_symbols
-                .get(cve.as_str())
-                .cloned()
-                .or_else(|| self.known_functions.get(cve.as_str()).cloned())
-        } else {
-            None
-        }
-        .or_else(|| {
-            self.external_vuln_symbols
-                .get(vuln.id.as_str())
-                .cloned()
-                .or_else(|| self.known_functions.get(vuln.id.as_str()).cloned())
-        })
-        .or_else(|| {
-            vuln.aliases.iter().find_map(|alias| {
-                self.external_vuln_symbols
-                    .get(alias.as_str())
-                    .cloned()
-                    .or_else(|| self.known_functions.get(alias.as_str()).cloned())
-            })
-        })
-        .or_else(|| {
-            if !vuln.affected_symbols.is_empty() {
-                Some(vuln.affected_symbols.clone())
-            } else {
-                None
-            }
-        })
-        .or_else(|| self.infer_functions_from_details(vuln));
+        self.check_vulnerability_and_usage_with_scope(vuln, |_| true)
+    }
 
-        let raw_pkg = if let Some(idx) = vuln.package.find(':') {
-            &vuln.package[idx + 1..]
+    pub fn check_vulnerability_and_usage_with_scope<F>(
+        &self,
+        vuln: &VulnerabilityFinding,
+        is_file_in_scope: F,
+    ) -> (ReachabilityResult, UsageSignal)
+    where
+        F: Fn(&str) -> bool,
+    {
+        let mut combined_targets: Vec<String> = Vec::new();
+        let mut push_unique = |list: Vec<String>| {
+            for s in list {
+                if !combined_targets.contains(&s) {
+                    combined_targets.push(s);
+                }
+            }
+        };
+
+        if let Some(cve) = &vuln.cve {
+            if let Some(syms) = self
+                .external_vuln_symbols
+                .get(cve.as_str())
+                .or_else(|| self.known_functions.get(cve.as_str()))
+            {
+                push_unique(syms.clone());
+            }
+        }
+        if let Some(syms) = self
+            .external_vuln_symbols
+            .get(vuln.id.as_str())
+            .or_else(|| self.known_functions.get(vuln.id.as_str()))
+        {
+            push_unique(syms.clone());
+        }
+        for alias in &vuln.aliases {
+            if let Some(syms) = self
+                .external_vuln_symbols
+                .get(alias.as_str())
+                .or_else(|| self.known_functions.get(alias.as_str()))
+            {
+                push_unique(syms.clone());
+            }
+        }
+        if !vuln.affected_symbols.is_empty() {
+            push_unique(vuln.affected_symbols.clone());
+        }
+        // Always merge symbols inferred from the advisory title/details so auto-extracted
+        // patch-diff symbols (which may include test helpers like `catch_unwind`) never
+        // shadow the primary vulnerable function named in the advisory itself.
+        if let Some(inferred) = self.infer_functions_from_details(vuln) {
+            push_unique(inferred);
+        }
+
+        let target_functions: Option<Vec<String>> = if combined_targets.is_empty() {
+            None
         } else {
-            &vuln.package
+            Some(combined_targets)
+        }
+        .map(|mut syms| {
+            let title_lower = vuln.title.to_ascii_lowercase();
+            let title_mentions_open = title_lower.contains("image.open")
+                || title_lower.contains("open()")
+                || title_lower.contains("opening");
+            let is_non_open_operation = [
+                "save",
+                "save_all",
+                "encoder",
+                "encoding",
+                "writing",
+                "merge",
+                "quantize",
+                "transform",
+                "crop",
+                "paste",
+                "compile",
+                "apply",
+                "seek",
+                "fontfile",
+                "bdffontfile",
+                "pcffontfile",
+                "pdfparser",
+                "imagecms",
+                "imagefilter",
+                "windowsviewer",
+                "_tiffwriteproc",
+            ]
+            .iter()
+            .any(|kw| title_lower.contains(kw));
+            if is_non_open_operation && !title_mentions_open {
+                syms.retain(|s| s != "open");
+            }
+            syms
+        })
+        .filter(|syms| !syms.is_empty());
+
+        let (maven_group, raw_pkg) = if let Some(idx) = vuln.package.find(':') {
+            (Some(&vuln.package[..idx]), &vuln.package[idx + 1..])
+        } else {
+            (None, vuln.package.as_str())
         };
 
         let pkg_name = if let Some(idx) = raw_pkg.find('@') {
@@ -383,30 +463,58 @@ impl ReachabilityEngine {
             "opencv-python" | "cv2" => candidates.push("opencv-python".to_string()),
             _ => {}
         }
+        if let Some(gid) = maven_group {
+            candidates.push(gid.to_string());
+            if pkg_name == "spring-boot-starter-web" {
+                candidates.push("org.springframework.web".to_string());
+                candidates.push("org.springframework.webmvc".to_string());
+            } else if pkg_name == "spring-boot-starter-websocket" {
+                candidates.push("org.springframework.web.socket".to_string());
+            } else if pkg_name == "spring-boot-starter-log4j2" {
+                candidates.push("org.apache.logging.log4j".to_string());
+            } else if pkg_name == "jackson-dataformat-yaml" {
+                candidates.push("org.yaml.snakeyaml".to_string());
+            }
+        }
 
+        let expected_lang = ecosystem_to_language(&vuln.ecosystem);
         let mut imported_in_prod = false;
         let mut imported_in_test = false;
         let mut dynamic_construct_detected = false;
         let mut has_reexports = false;
         let mut parse_failed = self.has_any_parse_failure;
 
-        for cand in &candidates {
-            if let Some(files) = self.ast_index.package_importers.get(cand) {
-                for fpath in files {
-                    if let Some(facts) = self.ast_index.files.get(fpath) {
-                        if facts.is_test {
-                            imported_in_test = true;
-                        } else {
-                            imported_in_prod = true;
-                        }
-                        if facts.has_dynamic_loading {
-                            dynamic_construct_detected = true;
-                        }
-                        if facts.has_reexports || !facts.barrel_reexports.is_empty() {
-                            has_reexports = true;
-                        }
-                        if facts.parse_failed {
-                            parse_failed = true;
+        // First-party imports resolve to direct dependencies (or hoisted top-level packages),
+        // never to nested transitive copies (e.g. `express-jwt -> jsonwebtoken@0.1.0` when
+        // direct `jsonwebtoken@0.4.0` is also present). Do not attribute first-party call sites
+        // of `pkg_name` directly to transitive vulnerabilities; evaluate their parent paths instead.
+        if !vuln.is_transitive {
+            for cand in &candidates {
+                if let Some(files) = self.ast_index.package_importers.get(cand) {
+                    for fpath in files {
+                        if let Some(facts) = self.ast_index.files.get(fpath) {
+                            if !is_file_in_scope(&facts.relative_path) {
+                                continue;
+                            }
+                            if let Some(lang) = expected_lang {
+                                if facts.language != lang {
+                                    continue;
+                                }
+                            }
+                            if facts.is_test {
+                                imported_in_test = true;
+                            } else {
+                                imported_in_prod = true;
+                            }
+                            if facts.has_dynamic_loading {
+                                dynamic_construct_detected = true;
+                            }
+                            if facts.has_reexports || !facts.barrel_reexports.is_empty() {
+                                has_reexports = true;
+                            }
+                            if facts.parse_failed {
+                                parse_failed = true;
+                            }
                         }
                     }
                 }
@@ -416,48 +524,77 @@ impl ReachabilityEngine {
         let mut prod_call_sites = Vec::new();
         let mut test_call_sites = Vec::new();
         let mut seen_sites: HashSet<(String, usize)> = HashSet::new();
+        let lang_matches = |file: &str| -> bool {
+            match expected_lang {
+                Some(lang) => self
+                    .ast_index
+                    .file_languages
+                    .get(file)
+                    .map(|&fl| fl == lang)
+                    .unwrap_or(true),
+                None => true,
+            }
+        };
 
-        for cand in &candidates {
-            if let Some(ref targets) = target_functions {
-                for t in targets {
-                    if let Some(sites) = self.ast_index.symbol_calls.get(&(cand.clone(), t.clone()))
-                    {
-                        for s in sites {
-                            if seen_sites.insert((s.file.clone(), s.line)) {
-                                if is_test_path(&s.file) {
-                                    test_call_sites.push(s.clone());
-                                } else {
-                                    prod_call_sites.push(s.clone());
+        if !vuln.is_transitive {
+            for cand in &candidates {
+                if let Some(ref targets) = target_functions {
+                    // Only fall back to subpackage wildcard (`pkg/subpkg`, "*") when no specific
+                    // function/symbol targets were identified for this advisory.
+                    let has_specific_targets = targets.iter().any(|t| !t.contains('/'));
+                    for t in targets {
+                        if let Some(sites) =
+                            self.ast_index.symbol_calls.get(&(cand.clone(), t.clone()))
+                        {
+                            for s in sites {
+                                if !is_file_in_scope(&s.file) || !lang_matches(&s.file) {
+                                    continue;
+                                }
+                                if seen_sites.insert((s.file.clone(), s.line)) {
+                                    if is_test_path(&s.file) {
+                                        test_call_sites.push(s.clone());
+                                    } else {
+                                        prod_call_sites.push(s.clone());
+                                    }
+                                }
+                            }
+                        }
+                        // If target itself is a subpackage path (e.g. `golang.org/x/crypto/ssh`) and no
+                        // specific symbol targets exist, check its exact wildcard.
+                        if !has_specific_targets && t.contains('/') {
+                            if let Some(sites) = self
+                                .ast_index
+                                .symbol_calls
+                                .get(&(t.clone(), "*".to_string()))
+                            {
+                                for s in sites {
+                                    if !is_file_in_scope(&s.file) || !lang_matches(&s.file) {
+                                        continue;
+                                    }
+                                    if seen_sites.insert((s.file.clone(), s.line)) {
+                                        if is_test_path(&s.file) {
+                                            test_call_sites.push(s.clone());
+                                        } else {
+                                            prod_call_sites.push(s.clone());
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                // Check wildcard symbol
-                if let Some(sites) = self
-                    .ast_index
-                    .symbol_calls
-                    .get(&(cand.clone(), "*".to_string()))
-                {
-                    for s in sites {
-                        if seen_sites.insert((s.file.clone(), s.line)) {
-                            if is_test_path(&s.file) {
-                                test_call_sites.push(s.clone());
-                            } else {
-                                prod_call_sites.push(s.clone());
-                            }
-                        }
-                    }
-                }
-            } else {
-                for ((p, _sym), sites) in &self.ast_index.symbol_calls {
-                    if p == cand {
-                        for s in sites {
-                            if seen_sites.insert((s.file.clone(), s.line)) {
-                                if is_test_path(&s.file) {
-                                    test_call_sites.push(s.clone());
-                                } else {
-                                    prod_call_sites.push(s.clone());
+                } else {
+                    for ((p, _sym), sites) in &self.ast_index.symbol_calls {
+                        if p == cand {
+                            for s in sites {
+                                if !is_file_in_scope(&s.file) || !lang_matches(&s.file) {
+                                    continue;
+                                }
+                                if seen_sites.insert((s.file.clone(), s.line)) {
+                                    if is_test_path(&s.file) {
+                                        test_call_sites.push(s.clone());
+                                    } else {
+                                        prod_call_sites.push(s.clone());
+                                    }
                                 }
                             }
                         }
@@ -539,6 +676,22 @@ impl ReachabilityEngine {
         } else if (imported_in_prod || has_prod_call_sites) && target_functions.is_none() {
             // Package is imported/used in production, but no structured symbol data is available
             (ReachabilityStatus::Unknown, Some(ReasonCode::NoSymbolData))
+        } else if expected_lang == Some(crate::reachability::workspace_index::SourceLanguage::Java)
+            && (pkg_name.contains("starter")
+                || maven_group.is_some_and(|gid| {
+                    self.ast_index.files.values().any(|f| {
+                        f.language == crate::reachability::workspace_index::SourceLanguage::Java
+                            && !f.is_test
+                            && f.external_imports.keys().any(|k| k.starts_with(gid))
+                    })
+                }))
+        {
+            // Java starter/BOM or groupId-imported package cannot be positively proven unreachable
+            // without full Java type-resolved call-graph analysis.
+            (
+                ReachabilityStatus::Unknown,
+                Some(ReasonCode::CrossFileUnresolved),
+            )
         } else {
             // Positive proof of unreachability under complete coverage (BUG-004):
             // Either package has NO_REFERENCE_FOUND_WITHIN_SCOPE, or imported but target vulnerable symbols are not called
@@ -727,11 +880,24 @@ impl ReachabilityEngine {
                 let token_no_parens = raw_token
                     .trim_matches(|c: char| matches!(c, ',' | ';' | '"' | '\'' | '`'))
                     .trim_end_matches("()");
-                if let Some(dot_idx) = token_no_parens.find('.') {
-                    let prefix = token_no_parens[..dot_idx].to_lowercase();
+                if let Some(dot_idx) = token_no_parens.rfind('.') {
+                    let raw_prefix = &token_no_parens[..dot_idx];
+                    let prefix = raw_prefix.to_lowercase();
+                    let top_prefix = prefix.split('.').next().unwrap_or(&prefix);
                     let suffix = &token_no_parens[dot_idx + 1..];
-                    if (prefix == pkg_lower || prefix == pkg_ident || prefix == pkg_short)
-                        && !suffix.contains('.')
+                    let last_segment = raw_prefix.rsplit('.').next().unwrap_or(raw_prefix);
+                    let is_pascal_receiver = last_segment
+                        .chars()
+                        .next()
+                        .map(|c| c.is_ascii_uppercase())
+                        .unwrap_or(false);
+                    if (prefix == pkg_lower
+                        || prefix == pkg_ident
+                        || prefix == pkg_short
+                        || top_prefix == pkg_lower
+                        || top_prefix == pkg_ident
+                        || top_prefix == "pil"
+                        || is_pascal_receiver)
                         && !suffix
                             .chars()
                             .next()
@@ -761,6 +927,42 @@ impl ReachabilityEngine {
         inspect_text(&vuln.title, true);
         if let Some(ref details) = vuln.details {
             inspect_text(details, false);
+        }
+
+        // Prevent generic `open` (e.g. `Image.open()` mentioned as setup boilerplate in advisory
+        // descriptions) from marking non-open vulnerabilities (save, merge, quantize, font
+        // compilation, PDF saving, TIFF encoding) as reachable.
+        let title_lower = vuln.title.to_ascii_lowercase();
+        let title_mentions_open = title_lower.contains("image.open")
+            || title_lower.contains("open()")
+            || title_lower.contains("opening");
+        let is_non_open_operation = [
+            "save",
+            "save_all",
+            "encoder",
+            "encoding",
+            "writing",
+            "merge",
+            "quantize",
+            "transform",
+            "crop",
+            "paste",
+            "compile",
+            "apply",
+            "seek",
+            "fontfile",
+            "bdffontfile",
+            "pcffontfile",
+            "pdfparser",
+            "imagecms",
+            "imagefilter",
+            "windowsviewer",
+            "_tiffwriteproc",
+        ]
+        .iter()
+        .any(|kw| title_lower.contains(kw));
+        if is_non_open_operation && !title_mentions_open {
+            inferred.retain(|s| s != "open");
         }
 
         if inferred.is_empty() {
@@ -1492,5 +1694,349 @@ def decode(raw):
             Some(&vec!["parse".to_string(), "process".to_string()])
         );
         assert!(map.len() >= 60, "expected baseline CVEs loaded from JSON");
+    }
+
+    #[test]
+    fn go_bcrypt_does_not_mark_ssh_cve_reachable_and_go_url_does_not_hit_rust_url() {
+        let dir = std::env::temp_dir().join(format!("vexa_go_subpkg_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("auth.go"),
+            r#"
+package handler
+import (
+    "net/url"
+    "golang.org/x/crypto/bcrypt"
+)
+func Auth(pw string, u string) {
+    _, _ = bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
+    _ = url.QueryEscape(u)
+}
+"#,
+        )
+        .unwrap();
+
+        let engine = ReachabilityEngine::new(&dir);
+
+        // 1. Go x/crypto/ssh CVE must NOT be marked Reachable by bcrypt.GenerateFromPassword
+        let ssh_vuln = VulnerabilityFinding {
+            id: "GHSA-vgwf-h737-ff37".to_string(),
+            cve: Some("CVE-2026-39830".to_string()),
+            title: "Server deadlock in golang.org/x/crypto/ssh".to_string(),
+            package: "golang.org/x/crypto".to_string(),
+            version: "0.31.0".to_string(),
+            ecosystem: "Go".to_string(),
+            pkg_id: "golang.org/x/crypto@0.31.0".to_string(),
+            affected_symbols: vec!["ssh.NewClientConn".to_string()],
+            ..Default::default()
+        };
+        let (ssh_reach, _) = engine.check_vulnerability_and_usage(&ssh_vuln);
+        assert_eq!(ssh_reach.status, ReachabilityStatus::Unreachable);
+
+        // 2. Rust `url` crate CVE must NOT match Go `net/url`
+        let rust_url_vuln = VulnerabilityFinding {
+            id: "RUSTSEC-2026-0592".to_string(),
+            cve: None,
+            title: "Stack overflow in Url::origin()".to_string(),
+            package: "url".to_string(),
+            version: "2.5.8".to_string(),
+            ecosystem: "crates.io".to_string(),
+            pkg_id: "url@2.5.8".to_string(),
+            affected_symbols: vec!["origin".to_string()],
+            ..Default::default()
+        };
+        let (url_reach, url_usage) = engine.check_vulnerability_and_usage(&rust_url_vuln);
+        assert_eq!(url_reach.status, ReachabilityStatus::Unreachable);
+        assert_eq!(url_usage, UsageSignal::NoReferenceFoundWithinScope);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rust_qualified_calls_do_not_collide_on_new_or_decode() {
+        let dir = std::env::temp_dir().join(format!("vexa_rust_scoping_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("validator.rs"),
+            r#"
+use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
+use tokio::sync::Semaphore;
+
+pub fn check(raw: &str, key: &DecodingKey) {
+    let _ = hex::decode(raw);
+    let _ = base64::engine::general_purpose::STANDARD.decode(raw);
+    let _ = tokio::task::JoinSet::<()>::new();
+    let _ = Semaphore::new(4);
+    let _ = decode::<()>(raw, key, &Validation::new(Algorithm::EdDSA));
+}
+"#,
+        )
+        .unwrap();
+
+        let engine = ReachabilityEngine::new(&dir);
+
+        // 1. tokio AsyncFd::new must NOT match JoinSet::new or Semaphore::new
+        let tokio_vuln = VulnerabilityFinding {
+            id: "RUSTSEC-2026-0386".to_string(),
+            cve: None,
+            title: "AsyncFd::new violates I/O safety".to_string(),
+            package: "tokio".to_string(),
+            version: "1.52.1".to_string(),
+            ecosystem: "crates.io".to_string(),
+            pkg_id: "tokio@1.52.1".to_string(),
+            affected_symbols: vec!["AsyncFd::new".to_string()],
+            ..Default::default()
+        };
+        let (tokio_reach, _) = engine.check_vulnerability_and_usage(&tokio_vuln);
+        assert_eq!(tokio_reach.status, ReachabilityStatus::Unreachable);
+
+        // 2. jsonwebtoken::decode MUST match line 10 (`decode::<()>(...)`), NOT hex::decode (line 6) or STANDARD.decode (line 7)
+        let jwt_vuln = VulnerabilityFinding {
+            id: "GHSA-h395-gr6q-cpjc".to_string(),
+            cve: Some("CVE-2026-25537".to_string()),
+            title: "jsonwebtoken type confusion".to_string(),
+            package: "jsonwebtoken".to_string(),
+            version: "9.3.1".to_string(),
+            ecosystem: "crates.io".to_string(),
+            pkg_id: "jsonwebtoken@9.3.1".to_string(),
+            affected_symbols: vec!["decode".to_string()],
+            ..Default::default()
+        };
+        let (jwt_reach, _) = engine.check_vulnerability_and_usage(&jwt_vuln);
+        assert_eq!(jwt_reach.status, ReachabilityStatus::Reachable);
+        assert_eq!(jwt_reach.call_sites.len(), 1);
+        assert_eq!(jwt_reach.call_sites[0].line, 10);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rust_method_call_on_typed_receiver_is_reachable() {
+        let dir = std::env::temp_dir().join(format!(
+            "vexa_rust_method_reach_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("fetch.rs"),
+            r#"
+use url::Url;
+
+pub fn validate(url: &Url) -> String {
+    url.origin().ascii_serialization()
+}
+"#,
+        )
+        .unwrap();
+
+        let engine = ReachabilityEngine::new(&dir);
+        let url_vuln = VulnerabilityFinding {
+            id: "RUSTSEC-2026-0592".to_string(),
+            title: "Stack overflow in `Url::origin()` on nested `blob:` URLs".to_string(),
+            package: "url".to_string(),
+            version: "2.5.4".to_string(),
+            ecosystem: "crates.io".to_string(),
+            pkg_id: "url@2.5.4".to_string(),
+            ..Default::default()
+        };
+        let (reach, usage) = engine.check_vulnerability_and_usage(&url_vuln);
+        assert_eq!(reach.status, ReachabilityStatus::Reachable);
+        assert_eq!(usage, UsageSignal::ImportedSource);
+        assert!(!reach.call_sites.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn go_symbol_and_subpackage_reachability_precision() {
+        let dir = std::env::temp_dir().join(format!(
+            "vexa_go_reach_precision_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("main.go"),
+            r#"package main
+
+import (
+	"net"
+	"github.com/gin-gonic/gin"
+	"golang.org/x/net/netutil"
+)
+
+func start(l net.Listener) {
+	_ = netutil.LimitListener(l, 10)
+	_ = gin.Default()
+}
+"#,
+        )
+        .unwrap();
+
+        let engine = ReachabilityEngine::new(&dir);
+
+        // 1. x/net/http2 advisory must NOT match netutil.LimitListener
+        let http2_vuln = VulnerabilityFinding {
+            id: "GO-2023-1571".to_string(),
+            cve: Some("CVE-2022-41723".to_string()),
+            title: "Denial of service via crafted HTTP/2 stream in golang.org/x/net/http2"
+                .to_string(),
+            package: "golang.org/x/net".to_string(),
+            version: "0.0.0-20220127200216-cd36cc0744dd".to_string(),
+            ecosystem: "Go".to_string(),
+            pkg_id: "golang.org/x/net@0.0.0-20220127200216-cd36cc0744dd".to_string(),
+            affected_symbols: vec!["golang.org/x/net/http2".to_string()],
+            ..Default::default()
+        };
+        let (http2_reach, _) = engine.check_vulnerability_and_usage(&http2_vuln);
+        assert_eq!(http2_reach.status, ReachabilityStatus::Unreachable);
+
+        // 2. gin Context.FileAttachment advisory must NOT fall back to package wildcard on gin.Default()
+        let gin_file_vuln = VulnerabilityFinding {
+            id: "GO-2023-1737".to_string(),
+            cve: Some("CVE-2023-29401".to_string()),
+            title: "Gin Web Framework does not properly sanitize filename parameter of Context.FileAttachment function".to_string(),
+            package: "github.com/gin-gonic/gin".to_string(),
+            version: "1.7.4".to_string(),
+            ecosystem: "Go".to_string(),
+            pkg_id: "github.com/gin-gonic/gin@1.7.4".to_string(),
+            affected_symbols: vec!["github.com/gin-gonic/gin".to_string()],
+            ..Default::default()
+        };
+        let (gin_reach, _) = engine.check_vulnerability_and_usage(&gin_file_vuln);
+        assert_eq!(gin_reach.status, ReachabilityStatus::Unreachable);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn transitive_package_does_not_inherit_direct_package_call_sites() {
+        let dir = std::env::temp_dir().join(format!(
+            "vexa_reach_trans_scope_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("auth.ts"),
+            r#"import jwt from 'jsonwebtoken';
+import expressJwt from 'express-jwt';
+export function sign(u: any) { return jwt.sign(u, 'k'); }
+export const mw = expressJwt({ secret: 'k' });
+"#,
+        )
+        .unwrap();
+
+        let engine = ReachabilityEngine::new(&dir);
+
+        let direct_vuln = VulnerabilityFinding {
+            id: "GHSA-8cf7-32gw-wr33".to_string(),
+            cve: Some("CVE-2022-23539".to_string()),
+            package: "jsonwebtoken".to_string(),
+            version: "0.4.0".to_string(),
+            ecosystem: "npm".to_string(),
+            pkg_id: "jsonwebtoken@0.4.0".to_string(),
+            is_transitive: false,
+            affected_symbols: vec!["sign".to_string()],
+            ..Default::default()
+        };
+        let (direct_reach, _) = engine.check_vulnerability_and_usage(&direct_vuln);
+        assert_eq!(direct_reach.status, ReachabilityStatus::Reachable);
+
+        let transitive_vuln = VulnerabilityFinding {
+            id: "GHSA-8cf7-32gw-wr33".to_string(),
+            cve: Some("CVE-2022-23539".to_string()),
+            package: "jsonwebtoken".to_string(),
+            version: "0.1.0".to_string(),
+            ecosystem: "npm".to_string(),
+            pkg_id: "jsonwebtoken@0.1.0".to_string(),
+            is_transitive: true,
+            paths: vec![vec![
+                "app@1.0.0".to_string(),
+                "express-jwt@0.1.3".to_string(),
+                "jsonwebtoken@0.1.0".to_string(),
+            ]],
+            affected_symbols: vec!["sign".to_string()],
+            ..Default::default()
+        };
+        let (trans_reach, _) = engine.check_vulnerability_and_usage(&transitive_vuln);
+        assert_ne!(trans_reach.status, ReachabilityStatus::Reachable);
+        assert_eq!(trans_reach.status, ReachabilityStatus::Unknown);
+        assert_eq!(
+            trans_reach.reason_code,
+            Some(ReasonCode::TransitiveNotAnalyzed)
+        );
+        assert!(trans_reach.call_sites.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_pillow_imagemath_eval_reachable_and_non_open_save_not_flagged_by_open() {
+        let dir =
+            std::env::temp_dir().join(format!("vexa_test_pillow_scope_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("lab")).unwrap();
+        std::fs::write(
+            dir.join("lab/app.py"),
+            "from PIL import Image, ImageMath\nimg = Image.open('x.png')\nout = ImageMath.eval('a+b', a=img)\n",
+        )
+        .unwrap();
+
+        let engine = ReachabilityEngine::new(&dir);
+
+        // 1. CVE-2022-22817 (ImageMath.eval) must be REACHABLE
+        let eval_vuln = VulnerabilityFinding {
+            id: "GHSA-8vj2-vxx3-667w".to_string(),
+            cve: Some("CVE-2022-22817".to_string()),
+            title: "Arbitrary expression injection in Pillow".to_string(),
+            details: Some(
+                "PIL.ImageMath.eval allows evaluation of arbitrary expressions.".to_string(),
+            ),
+            package: "pillow".to_string(),
+            version: "8.0.0".to_string(),
+            ecosystem: "PyPI".to_string(),
+            pkg_id: "pillow@8.0.0".to_string(),
+            ..Default::default()
+        };
+        let (eval_reach, _) = engine.check_vulnerability_and_usage(&eval_vuln);
+        assert_eq!(eval_reach.status, ReachabilityStatus::Reachable);
+
+        // 2. Non-open save/encoder CVE mentioning Image.open() in details must NOT be flagged by Image.open
+        let save_vuln = VulnerabilityFinding {
+            id: "GHSA-test-tiff-save".to_string(),
+            cve: Some("CVE-2026-112902".to_string()),
+            title: "Pillow: Memory disclosure in libtiff encoder when saving TIFF".to_string(),
+            details: Some(
+                "After calling `Image.open()`, saving TIFF via `Image.save()` leaks memory."
+                    .to_string(),
+            ),
+            package: "pillow".to_string(),
+            version: "8.0.0".to_string(),
+            ecosystem: "PyPI".to_string(),
+            pkg_id: "pillow@8.0.0".to_string(),
+            ..Default::default()
+        };
+        let (save_reach, _) = engine.check_vulnerability_and_usage(&save_vuln);
+        assert_ne!(save_reach.status, ReachabilityStatus::Reachable);
+
+        // 3. Scope filter: root-only package must NOT match lab/app.py
+        let (scoped_reach, _) = engine
+            .check_vulnerability_and_usage_with_scope(&eval_vuln, |rel| {
+                !rel.replace('\\', "/").starts_with("lab/")
+            });
+        assert_ne!(scoped_reach.status, ReachabilityStatus::Reachable);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

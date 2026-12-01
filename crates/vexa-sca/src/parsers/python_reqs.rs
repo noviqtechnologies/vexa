@@ -80,10 +80,11 @@ impl PythonRequirementsParser {
         let root_id = graph.root_node_id.clone();
 
         for pkg in &lock_graph.packages {
-            let pkg_info = PkgInfo::new(&pkg.name, &pkg.version, "PyPI");
+            let canonical_name = Self::canonicalize_pep503(&pkg.name);
+            let pkg_info = PkgInfo::new(&canonical_name, &pkg.version, "PyPI");
             graph.add_pkg(pkg_info.clone());
 
-            let node_id = format!("pip:{}@{}", pkg.name, pkg.version);
+            let node_id = format!("pip:{}@{}", canonical_name, pkg.version);
             graph.add_node(
                 node_id.clone(),
                 pkg_info.id,
@@ -152,11 +153,12 @@ impl PythonRequirementsParser {
                         .and_then(|v| v.as_str())
                         .unwrap_or("*");
                     let clean_ver = version_raw.trim_start_matches("==").trim();
+                    let canonical_name = Self::canonicalize_pep503(name);
 
-                    let pkg_info = PkgInfo::new(name, clean_ver, "PyPI");
+                    let pkg_info = PkgInfo::new(&canonical_name, clean_ver, "PyPI");
                     graph.add_pkg(pkg_info.clone());
 
-                    let node_id = format!("pip:{}@{}", name, clean_ver);
+                    let node_id = format!("pip:{}@{}", canonical_name, clean_ver);
                     graph.add_node(
                         node_id.clone(),
                         pkg_info.id,
@@ -251,17 +253,26 @@ impl PythonRequirementsParser {
                 continue;
             }
 
-            let (name, resolution_state) = Self::parse_specifier(base);
+            let (raw_name, resolution_state) = Self::parse_specifier(base);
+            let name = Self::canonicalize_pep503(raw_name);
 
             if !name.is_empty() {
                 let version = match &resolution_state {
                     PackageResolutionState::Pinned(v) => v.clone(),
                     PackageResolutionState::UnpinnedRange { constraint } => {
-                        eprintln!(
-                            "WARNING: Completeness warning - package '{}' has unpinned range '{}' in {}. Querying lower bound as exact version is disabled.",
-                            name, constraint, req_path.display()
-                        );
-                        "*".to_string()
+                        if let Some(lower_bound) = Self::extract_lower_bound(constraint) {
+                            eprintln!(
+                                "WARNING: Completeness warning - package '{}' has unpinned range '{}' in {}. Querying lower bound '{}' as exact version is disabled.",
+                                name, constraint, req_path.display(), lower_bound
+                            );
+                            lower_bound
+                        } else {
+                            eprintln!(
+                                "WARNING: Completeness warning - package '{}' has unpinned range '{}' with no lower bound in {}.",
+                                name, constraint, req_path.display()
+                            );
+                            "*".to_string()
+                        }
                     }
                     PackageResolutionState::Unconstrained => {
                         eprintln!(
@@ -272,7 +283,7 @@ impl PythonRequirementsParser {
                     }
                 };
 
-                let pkg_info = PkgInfo::new(name, &version, "PyPI");
+                let pkg_info = PkgInfo::new(&name, &version, "PyPI");
                 graph.add_pkg(pkg_info.clone());
 
                 let node_id = format!("pip:{}@{}", name, version);
@@ -358,6 +369,55 @@ impl PythonRequirementsParser {
         } else {
             (base.trim(), PackageResolutionState::Unconstrained)
         }
+    }
+
+    /// Canonicalizes a Python package name per PEP 503 (case-insensitive, `[-_.]+` -> `-`)
+    /// and strips any PEP 508 extras suffix (`pkg[extra]`).
+    pub fn canonicalize_pep503(raw: &str) -> String {
+        let base = raw.split('[').next().unwrap_or(raw).trim();
+        let mut out = String::with_capacity(base.len());
+        let mut prev_dash = false;
+        for ch in base.chars() {
+            if ch == '-' || ch == '_' || ch == '.' {
+                if !prev_dash && !out.is_empty() {
+                    out.push('-');
+                    prev_dash = true;
+                }
+            } else {
+                out.push(ch.to_ascii_lowercase());
+                prev_dash = false;
+            }
+        }
+        while out.ends_with('-') {
+            out.pop();
+        }
+        out
+    }
+
+    /// Extracts a lower-bound version from a PEP 440 specifier list (e.g. `>=2.0.1,<3.0.0` -> `2.0.1`).
+    pub fn extract_lower_bound(constraint: &str) -> Option<String> {
+        let mut best: Option<String> = None;
+        for raw_clause in constraint.split(',') {
+            let clause = raw_clause.trim();
+            let candidate = if let Some(v) = clause.strip_prefix(">=") {
+                Some(v.trim())
+            } else if let Some(v) = clause.strip_prefix("~=") {
+                Some(v.trim())
+            } else {
+                clause.strip_prefix('>').map(|v| v.trim())
+            };
+
+            if let Some(ver) = candidate {
+                let clean = ver.trim_end_matches(".*").trim();
+                if !clean.is_empty()
+                    && clean.chars().next().is_some_and(|c| c.is_ascii_digit())
+                    && (clause.starts_with(">=") || clause.starts_with("~=") || best.is_none())
+                {
+                    best = Some(clean.to_string());
+                }
+            }
+        }
+        best
     }
 }
 
@@ -580,6 +640,58 @@ groups = ["dev"]
                 .get("pip:pytest@8.3.2")
                 .map(|n| n.info.scope.as_str()),
             Some("dev")
+        );
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_pep503_normalization_and_lower_bound_resolution() {
+        assert_eq!(PythonRequirementsParser::canonicalize_pep503("PyYAML"), "pyyaml");
+        assert_eq!(
+            PythonRequirementsParser::canonicalize_pep503("Flask_SQLAlchemy"),
+            "flask-sqlalchemy"
+        );
+        assert_eq!(
+            PythonRequirementsParser::canonicalize_pep503("zope.interface[docs]"),
+            "zope-interface"
+        );
+
+        assert_eq!(
+            PythonRequirementsParser::extract_lower_bound(">=2.0.1,<3.0.0"),
+            Some("2.0.1".to_string())
+        );
+        assert_eq!(
+            PythonRequirementsParser::extract_lower_bound("~=2.3.0"),
+            Some("2.3.0".to_string())
+        );
+        assert_eq!(PythonRequirementsParser::extract_lower_bound("<3.0.0"), None);
+
+        let temp_dir = std::env::temp_dir().join(format!("vexa_test_pep503_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).unwrap();
+        let req = temp_dir.join("requirements.txt");
+        fs::write(
+            &req,
+            "PyYAML==5.1\npyyaml==5.1\nFlask>=2.0.1,<3.0.0\nrequests[security]>=2.26.0\npytest<8.0.0\n",
+        )
+        .unwrap();
+
+        let graph = PythonRequirementsParser::parse(&req).expect("should parse");
+        let pkgs = graph.get_all_pkgs();
+        // PyYAML and pyyaml must deduplicate into a single canonical package
+        assert_eq!(pkgs.iter().filter(|p| p.name == "pyyaml").count(), 1);
+        assert_eq!(
+            pkgs.iter().find(|p| p.name == "flask").map(|p| p.version.as_str()),
+            Some("2.0.1")
+        );
+        assert_eq!(
+            pkgs.iter().find(|p| p.name == "requests").map(|p| p.version.as_str()),
+            Some("2.26.0")
+        );
+        assert_eq!(
+            pkgs.iter().find(|p| p.name == "pytest").map(|p| p.version.as_str()),
+            Some("*")
         );
 
         let _ = fs::remove_dir_all(&temp_dir);

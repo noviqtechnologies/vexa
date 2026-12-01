@@ -35,7 +35,7 @@ The engine produces one of four reachability statuses for each vulnerability:
 | `Unknown` (barrel re-export) | Package is re-exported (`export * from 'pkg'`) — downstream usage unanalyzable | Any re-export flag set |
 
 > [!IMPORTANT]
-> `UNREACHABLE` is **never** emitted as a default. It requires all five guards to pass simultaneously. Any ambiguity falls back to `UNKNOWN`.
+> `UNREACHABLE` is **never** emitted as a default. It requires all five guards to pass simultaneously. Any ambiguity (including Maven starter/BOM packages or `groupId`-imported Java artifacts without full call-graph proof) falls back to `UNKNOWN`.
 
 ## Dependency inputs and compatibility
 
@@ -75,7 +75,7 @@ The source analyzer matches selected syntactic patterns using a **single-pass `W
 - **Python**: Full single-pass Python 3 AST parsing via `rustpython-parser` (`vexa-core::py_ast`) — multiline `from pkg import (...)`, aliases, relative cross-file imports (`.utils`, `..shared`), docstring/comment exclusion, and conservative dynamic-import flagging (`eval`, `exec`, `__import__`, `importlib.import_module`).
 - **Dynamic Vulnerable Symbol Ingestion**: `ReachabilityEngine` automatically ingests synced `vuln_symbols_v1.json` (`VEXA_VULN_SYMBOLS_PATH`, `<vexa-cache>/vuln_symbols_v1.json`, or read-only legacy fallback `.sca-cache/vuln_symbols_v1.json`) produced by `vexa-indexer-jobs` alongside built-in curated symbol maps.
 - **Rust**: `use crate::pkg::fn` import detection plus direct named function call matching (`fn_name(...)`).
-- **Go / Java**: Import statement scanning and method invocation patterns.
+- **Go / Java**: Import statement scanning and method invocation patterns (Go wildcards are scoped strictly to the exact imported subpackage and are suppressed whenever specific symbol targets are identified or inferred from the advisory).
 
 Verdict integrity guarantees:
 - `UNREACHABLE` is only emitted when the index fully covered all source files (no file-limit hit, no parse failures, no unresolved dynamic imports, no barrel re-exports, not a transitive dependency) **and** no import or call site was found (or the package is imported, the vulnerable symbol is known via curated CVE map or `infer_functions_from_details`, and that symbol is never called).

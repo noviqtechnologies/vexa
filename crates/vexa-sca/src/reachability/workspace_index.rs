@@ -37,6 +37,8 @@ pub struct FileAstFacts {
 
 pub struct WorkspaceAstIndex {
     pub files: HashMap<PathBuf, FileAstFacts>,
+    /// Inverted index: relative path (forward-slash normalized) -> SourceLanguage
+    pub file_languages: HashMap<String, SourceLanguage>,
     /// Inverted index: package_name -> set of files importing it
     pub package_importers: HashMap<String, Vec<PathBuf>>,
     /// Inverted index: (package_name, symbol) -> call sites
@@ -57,6 +59,7 @@ impl WorkspaceAstIndex {
             Self::find_source_files(source_dir, max_files);
 
         let mut files = HashMap::new();
+        let mut file_languages = HashMap::new();
         let mut package_importers: HashMap<String, Vec<PathBuf>> = HashMap::new();
         let mut symbol_calls: HashMap<(String, String), Vec<CallSite>> = HashMap::new();
         let mut has_any_unresolved_dynamic = false;
@@ -132,6 +135,7 @@ impl WorkspaceAstIndex {
                     .push(file_path.clone());
             }
 
+            file_languages.insert(facts.relative_path.clone(), facts.language);
             files.insert(file_path.clone(), facts);
         }
 
@@ -217,6 +221,7 @@ impl WorkspaceAstIndex {
 
         Self {
             files,
+            file_languages,
             package_importers,
             symbol_calls,
             files_discovered: discovered,
@@ -401,8 +406,20 @@ impl WorkspaceAstIndex {
 
         let use_re = Regex::new(r"use\s+([a-zA-Z0-9_]+)(?:::([a-zA-Z0-9_:,\{\}\s\*]+))?;").unwrap();
         let call_re =
-            Regex::new(r"([a-zA-Z0-9_]+)(?:::[a-zA-Z0-9_]+)*::([a-zA-Z0-9_]+)(?:::<[^>]*>)?\s*\(")
-                .unwrap();
+            Regex::new(r"([a-zA-Z0-9_]+(?:::[a-zA-Z0-9_]+)+)(?:::<[^>]*>)?\s*\(").unwrap();
+        let param_type_re = Regex::new(
+            r"\b([a-zA-Z_][a-zA-Z0-9_]*)\s*:\s*(?:&\s*(?:mut\s+)?)?([A-Z][a-zA-Z0-9_]*)\b",
+        )
+        .unwrap();
+        let let_ctor_re = Regex::new(
+            r"\blet\s+(?:mut\s+)?([a-zA-Z_][a-zA-Z0-9_]*)\s*(?::[^=]+)?=\s*([A-Z][a-zA-Z0-9_]*)::",
+        )
+        .unwrap();
+        let method_call_re = Regex::new(
+            r"\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\.\s*([a-zA-Z_][a-zA-Z0-9_]*)(?:::<[^>]*>)?\s*\(",
+        )
+        .unwrap();
+        let mut var_types: HashMap<String, (String, String)> = HashMap::new();
 
         for (idx, line) in lines.iter().enumerate() {
             let trimmed = line.trim();
@@ -454,14 +471,24 @@ impl WorkspaceAstIndex {
             }
 
             for cap in call_re.captures_iter(trimmed) {
-                if let (Some(c), Some(fn_name)) = (cap.get(1), cap.get(2)) {
-                    let crate_str = c.as_str();
-                    let fn_str = fn_name.as_str();
+                if let Some(full_match) = cap.get(1) {
+                    let segs: Vec<&str> = full_match.as_str().split("::").collect();
+                    if segs.len() < 2 {
+                        continue;
+                    }
+                    let crate_str = segs[0];
+                    let fn_str = segs[segs.len() - 1];
+                    let qualified_sym = if segs.len() == 2 {
+                        fn_str.to_string()
+                    } else {
+                        // Preserve type/submodule qualification (e.g. `JoinSet::new` instead of bare `new`)
+                        format!("{}::{}", segs[segs.len() - 2], fn_str)
+                    };
                     let site = CallSite {
                         file: rel_path.to_string(),
                         line: idx + 1,
                         code: trimmed.to_string(),
-                        matched_function: fn_str.to_string(),
+                        matched_function: qualified_sym.clone(),
                         is_specific_function_match: true,
                     };
                     if crate_str != "crate"
@@ -479,33 +506,51 @@ impl WorkspaceAstIndex {
                         external_imports
                             .entry(crate_str.to_string())
                             .or_default()
-                            .insert(fn_str.to_string());
+                            .insert(qualified_sym.clone());
                         external_imports
                             .entry(crate_str.replace('_', "-"))
                             .or_default()
-                            .insert(fn_str.to_string());
+                            .insert(qualified_sym.clone());
                     }
                     call_sites
-                        .entry((crate_str.to_string(), fn_str.to_string()))
+                        .entry((crate_str.to_string(), qualified_sym.clone()))
                         .or_default()
                         .push(site.clone());
                     let hyphenated = crate_str.replace('_', "-");
                     call_sites
-                        .entry((hyphenated, fn_str.to_string()))
+                        .entry((hyphenated.clone(), qualified_sym.clone()))
                         .or_default()
                         .push(site.clone());
+                    if segs.len() >= 3 {
+                        let rest_sym = segs[1..].join("::");
+                        call_sites
+                            .entry((crate_str.to_string(), rest_sym.clone()))
+                            .or_default()
+                            .push(site.clone());
+                        call_sites
+                            .entry((hyphenated, rest_sym))
+                            .or_default()
+                            .push(site.clone());
+                    }
 
                     // If `crate_str` is an imported type/module from an external crate (e.g. `TcpStream::connect`), attribute to that crate too
-                    for (ext_crate, syms) in &external_imports {
-                        if syms.contains(crate_str) {
-                            call_sites
-                                .entry((ext_crate.clone(), fn_str.to_string()))
-                                .or_default()
-                                .push(site.clone());
-                            call_sites
-                                .entry((ext_crate.clone(), crate_str.to_string()))
-                                .or_default()
-                                .push(site.clone());
+                    if segs.len() == 2 {
+                        let type_fn = format!("{}::{}", crate_str, fn_str);
+                        for (ext_crate, syms) in &external_imports {
+                            if syms.contains(crate_str) {
+                                call_sites
+                                    .entry((ext_crate.clone(), type_fn.clone()))
+                                    .or_default()
+                                    .push(site.clone());
+                                call_sites
+                                    .entry((ext_crate.clone(), fn_str.to_string()))
+                                    .or_default()
+                                    .push(site.clone());
+                                call_sites
+                                    .entry((ext_crate.clone(), crate_str.to_string()))
+                                    .or_default()
+                                    .push(site.clone());
+                            }
                         }
                     }
                 }
@@ -513,8 +558,12 @@ impl WorkspaceAstIndex {
 
             for (crate_name, syms) in &external_imports {
                 for sym in syms {
-                    if sym != "*" {
-                        let direct_pat = format!(r"\b{}(?:::<[^>]*>)?\s*\(", regex::escape(sym));
+                    if sym != "*" && !sym.contains("::") {
+                        // Only match bare function calls not preceded by `.` (method) or `::` (another module path)
+                        let direct_pat = format!(
+                            r"(?:^|[^a-zA-Z0-9_.:]){}(?:::<[^>]*>)?\s*\(",
+                            regex::escape(sym)
+                        );
                         if let Ok(re) = Regex::new(&direct_pat) {
                             if re.is_match(trimmed) && !trimmed.starts_with("use ") {
                                 let site = CallSite {
@@ -529,6 +578,63 @@ impl WorkspaceAstIndex {
                                     .or_default()
                                     .push(site);
                             }
+                        }
+                    }
+                }
+            }
+
+            // Track local variable and parameter types for imported external types (e.g. `url: &Url`, `let url = Url::parse(...)`)
+            for cap in param_type_re.captures_iter(trimmed) {
+                if let (Some(var_m), Some(ty_m)) = (cap.get(1), cap.get(2)) {
+                    let ty_name = ty_m.as_str();
+                    for (ext_crate, syms) in &external_imports {
+                        if syms.contains(ty_name) {
+                            var_types.insert(
+                                var_m.as_str().to_string(),
+                                (ext_crate.clone(), ty_name.to_string()),
+                            );
+                            break;
+                        }
+                    }
+                }
+            }
+            if let Some(cap) = let_ctor_re.captures(trimmed) {
+                if let (Some(var_m), Some(ty_m)) = (cap.get(1), cap.get(2)) {
+                    let ty_name = ty_m.as_str();
+                    for (ext_crate, syms) in &external_imports {
+                        if syms.contains(ty_name) {
+                            var_types.insert(
+                                var_m.as_str().to_string(),
+                                (ext_crate.clone(), ty_name.to_string()),
+                            );
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // Attribute method calls `var.method(...)` when `var` is typed as an imported external type
+            for cap in method_call_re.captures_iter(trimmed) {
+                if let (Some(recv_m), Some(meth_m)) = (cap.get(1), cap.get(2)) {
+                    if let Some((ext_crate, ty_name)) = var_types.get(recv_m.as_str()) {
+                        let method_name = meth_m.as_str();
+                        let type_method = format!("{}::{}", ty_name, method_name);
+                        let site = CallSite {
+                            file: rel_path.to_string(),
+                            line: idx + 1,
+                            code: trimmed.to_string(),
+                            matched_function: type_method.clone(),
+                            is_specific_function_match: true,
+                        };
+                        for crate_key in [ext_crate.clone(), ext_crate.replace('_', "-")] {
+                            call_sites
+                                .entry((crate_key.clone(), type_method.clone()))
+                                .or_default()
+                                .push(site.clone());
+                            call_sites
+                                .entry((crate_key, method_name.to_string()))
+                                .or_default()
+                                .push(site.clone());
                         }
                     }
                 }
@@ -633,7 +739,7 @@ impl WorkspaceAstIndex {
                             .filter(|a| *a != "_" && *a != ".")
                             .unwrap_or(last_seg);
 
-                        let mut pkg_variants = vec![last_seg.to_string(), pkg.to_string()];
+                        let mut pkg_variants = vec![pkg.to_string()];
                         let parts: Vec<&str> = pkg.split('/').collect();
                         for prefix_len in 2..parts.len() {
                             pkg_variants.push(parts[..prefix_len].join("/"));
@@ -648,7 +754,7 @@ impl WorkspaceAstIndex {
                         alias_to_pkgs
                             .entry(local_alias.to_string())
                             .or_default()
-                            .extend(pkg_variants);
+                            .push(pkg.to_string());
                     }
                 }
             }
@@ -657,8 +763,8 @@ impl WorkspaceAstIndex {
                 if let (Some(alias_match), Some(fn_match)) = (cap.get(1), cap.get(2)) {
                     let alias = alias_match.as_str();
                     let fn_name = fn_match.as_str();
-                    if let Some(targets) = alias_to_pkgs.get(alias) {
-                        for pkg_key in targets {
+                    if let Some(exact_pkgs) = alias_to_pkgs.get(alias) {
+                        for exact_pkg in exact_pkgs {
                             let specific_site = CallSite {
                                 file: rel_path.to_string(),
                                 line: idx + 1,
@@ -666,11 +772,6 @@ impl WorkspaceAstIndex {
                                 matched_function: fn_name.to_string(),
                                 is_specific_function_match: true,
                             };
-                            call_sites
-                                .entry((pkg_key.clone(), fn_name.to_string()))
-                                .or_default()
-                                .push(specific_site);
-
                             let wildcard_site = CallSite {
                                 file: rel_path.to_string(),
                                 line: idx + 1,
@@ -678,10 +779,30 @@ impl WorkspaceAstIndex {
                                 matched_function: "*".to_string(),
                                 is_specific_function_match: false,
                             };
+                            // Record wildcard `*` ONLY on the exact imported subpackage, never on parent module prefixes.
                             call_sites
-                                .entry((pkg_key.clone(), "*".to_string()))
+                                .entry((exact_pkg.clone(), "*".to_string()))
                                 .or_default()
                                 .push(wildcard_site);
+
+                            // Record specific symbol calls on exact package, its module prefixes, and subpackage-qualified form (`subpkg.Func`).
+                            let last_seg = exact_pkg.split('/').next_back().unwrap_or(exact_pkg);
+                            let subpkg_fn = format!("{}.{}", last_seg, fn_name);
+                            let parts: Vec<&str> = exact_pkg.split('/').collect();
+                            let mut targets = vec![exact_pkg.clone()];
+                            for prefix_len in 2..parts.len() {
+                                targets.push(parts[..prefix_len].join("/"));
+                            }
+                            for pkg_key in targets {
+                                call_sites
+                                    .entry((pkg_key.clone(), fn_name.to_string()))
+                                    .or_default()
+                                    .push(specific_site.clone());
+                                call_sites
+                                    .entry((pkg_key, subpkg_fn.clone()))
+                                    .or_default()
+                                    .push(specific_site.clone());
+                            }
                         }
                     }
                 }

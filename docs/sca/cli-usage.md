@@ -12,7 +12,7 @@ Vexa SCA provides a deterministic, zero-external-dependency CLI engine for local
 ### Core Operational Principles
 - **Verdict Integrity:** The analyzer emits heuristic **Repository Usage Signals** based on static AST parsing via a single-pass `WorkspaceAstIndex`. It assists developers in prioritizing actionable items without unsafely suppressing unproven findings. Quality gates evaluate the complete unsuppressed vulnerability set.
 - **`UNREACHABLE` Verdict (v2.0):** Emitted only when AST coverage is complete (no file-limit hit, no parse failures, no unresolved dynamic imports, no barrel re-exports, not a transitive dependency) **and** no import or call site is found. All other cases produce `UNKNOWN`. This is a strict no-false-safe verdict — ambiguity always falls back to `UNKNOWN`.
-- **Multi-Language Coverage (v2.0):** JS/TS (full `oxc_parser` AST) and Python (full `rustpython-parser` AST) perform real AST import and call-site resolution; Rust (`use` + direct call matching), Go, and Java use conservative import/call-site matchers. Non-JS files are never fed to `oxc_parser`.
+- **Multi-Language & Ecosystem-Scoped Coverage (v2.0):** JS/TS (full `oxc_parser` AST) and Python (full `rustpython-parser` AST) perform real AST import and call-site resolution; Rust (`use` + qualified symbol call matching), Go (exact subpackage-scoped imports + `// indirect` transitive tracking), and Java use conservative, ecosystem-isolated import/call-site matchers so symbols never leak across languages or subpackages. Non-JS files are never fed to `oxc_parser`.
 - **Deterministic Exit Contract:** Exit codes strictly follow the precedence: `2` (Config error) > `3` (Incomplete scan data) > `1` (Quality gate failure) > `0` (Success).
 - **Remediation Safety:** `vexa-sca fix` prioritizes same-major patch and minor updates, providing best-effort byte-for-byte rollback of captured root manifests and lockfiles upon install failure.
 - **Privacy & Upstream Queries:** Scans query public OSV advisories (`api.osv.dev`) with package coordinates (`ecosystem`, `name`, `version`). No first-party source code or git history is transmitted. The OS user cache directory (`~/.cache/vexa`, `~/Library/Caches/vexa`, `%LOCALAPPDATA%\vexa\cache`; override via `VEXA_CACHE_DIR` or `--cache-dir`) accelerates repeat runs without writing into scanned repositories.
@@ -25,7 +25,7 @@ Vexa SCA provides a deterministic, zero-external-dependency CLI engine for local
 | `Unknown` | Coverage incomplete — see `reason_code` for detail |
 | `Unreachable` | **Positive-proof absence**: full coverage, no usage found |
 
-`Unknown` reason codes include: `NO_SYMBOL_DATA`, `TRANSITIVE_NOT_ANALYZED`, `FILE_LIMIT_HIT`, `PARSE_FAILURE`, `DYNAMIC_IMPORT`, `HAS_REEXPORTS`.
+`Unknown` reason codes include: `NO_SYMBOL_DATA`, `TRANSITIVE_NOT_ANALYZED` (transitive packages are evaluated via their parent dependency paths and never inherit first-party call sites of a direct dependency sharing the same name), `FILE_LIMIT_HIT`, `PARSE_FAILURE`, `DYNAMIC_IMPORT`, `HAS_REEXPORTS`. Dev-only dependencies (`dev: true` in lockfiles) are labeled `(Dev, Direct)` / `(Dev, Transitive)` in terminal output and `is_dev: true` in JSON reports.
 
 ## Scan and inspect
 
@@ -118,7 +118,7 @@ vexa sca wrap npm ci
 
 ### What it checks (in order)
 
-1. **Typosquatting detection (SC-010)** — Computes Damerau-Levenshtein edit distance ≤ 1 across a curated index of 250+ popular packages across npm, PyPI, crates.io, Go, and Maven. Employs length pruning for microsecond validation. Blocks `loadsh`, `reqests`, `expres`, `fast1fy`, `playwr1ght`, `serde-json` (vs `serde_json`), etc.
+1. **Typosquatting & Malicious Version Detection (SC-010 / SC-020)** — Computes ecosystem-aware Damerau-Levenshtein edit distance ≤ 1 across a curated index of popular packages (avoiding cross-ecosystem collisions such as npm `touch` vs PyPI `torch`), and flags explicit malicious/backdoor version indicators (`-malicious`, `-backdoor`, `-trojan`) under `SC-020`.
 2. **Pre-flight Manifest & Lifecycle Script Inspection** — Queries the upstream registry API (e.g. `https://registry.npmjs.org/<package>/<version>`) prior to package installation. Inspects lifecycle scripts (`preinstall`, `install`, `postinstall`) for unauthorized network egress (`curl`, `wget`, `powershell`, `Invoke-WebRequest`), reverse shells (`nc -e`, `sh -i`, `bash -i >& /dev/tcp`), and obfuscated execution (`eval()`, base64 decoding). Blocks execution if risky payload patterns are identified.
 3. **Live Slopsquatting Reputation Gate (SC-017)** — Checks live npm and crates.io metadata for newly registered (`< 14 days`) or low-download (`< 500`) packages within edit distance ≤ 2 of popular packages to block AI-hallucinated slopsquat dependencies.
 4. **CISA KEV check** — Fetches and caches the CISA Known Exploited Vulnerabilities catalog (24 h TTL at `<vexa-cache>/cisa_kev.json`). Blocks any package with a KEV-listed CVE.
@@ -215,6 +215,7 @@ Vexa SCA includes a built-in, sub-50ms local static code analyzer (`src/scanner/
 | `VEXA_SCA_SECURITY_API_KEY` | When set in the environment (or `VEXA_SECURITY_API_KEY`, `VEXA_TOKEN` / `VEXA_API_KEY`), `vexa sca scan` automatically enables `--sast`, `--secrets`, and uploads `.vexa.facts.json` v2.0 to Vexa Cloud. |
 | `VEXA_CVE_SYMBOLS_PATH` | Optional path to a custom JSON map (`{ "CVE-...": ["symbol", ...] }`) overriding the embedded `data/cve_symbols.json` reachability baseline. |
 | `VEXA_POPULAR_PACKAGES_PATH` | Optional path to a custom JSON array of package names overriding the embedded `data/popular_packages.json` typosquatting baseline. |
+| `VEXA_DISABLE_MVN` | Set to `1` to skip invoking `mvn`/`mvnw dependency:tree` and use only offline `pom.xml` + `~/.m2/repository` resolution. |
 
 ### Zero-Code-Retention Facts Export (`--upload-facts`)
 

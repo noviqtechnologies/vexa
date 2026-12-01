@@ -41,6 +41,7 @@ pub struct ScanResult {
     pub scanned_packages_count: usize,
     pub vulnerabilities_count: usize,
     pub has_cycles: bool,
+    pub cycle_paths: Vec<Vec<String>>,
     pub vulnerabilities: Vec<VulnerabilityFinding>,
     pub supply_chain_findings: Vec<crate::supply_chain::local_analyzer::SupplyChainFinding>,
     pub code_findings: Vec<crate::scanner::sast::CodeFinding>,
@@ -243,10 +244,20 @@ impl VulnScanner {
         let mut uncached: Vec<PkgInfo> = Vec::new();
         let mut results_map: HashMap<String, Vec<Value>> = HashMap::new();
         let total_pkgs = pkgs.len();
+        let mut packages_unresolved = 0usize;
+
+        let is_unresolved_version = |v: &str| {
+            let t = v.trim();
+            t.is_empty() || t.eq_ignore_ascii_case("unresolved")
+        };
 
         // 1. Check verified offline bundle or local cache
         if let Some(ref offline_map) = self.offline_advisories {
             for pkg in &pkgs {
+                if is_unresolved_version(&pkg.version) {
+                    packages_unresolved += 1;
+                    continue;
+                }
                 let key = (
                     pkg.ecosystem.to_ascii_lowercase(),
                     pkg.name.to_ascii_lowercase(),
@@ -256,6 +267,10 @@ impl VulnScanner {
             }
         } else {
             for pkg in &pkgs {
+                if is_unresolved_version(&pkg.version) {
+                    packages_unresolved += 1;
+                    continue;
+                }
                 if let Some(cached) = self.cache.get(pkg) {
                     results_map.insert(pkg.id.clone(), cached);
                 } else {
@@ -444,6 +459,7 @@ impl VulnScanner {
             };
             let paths_to_root = dep_graph.pkg_paths_to_root(&pkg.id, 10);
             let is_transitive = dep_graph.is_transitive(&pkg.id);
+            let is_dev = dep_graph.is_dev_only(&pkg.id);
             let paths_strings: Vec<Vec<String>> = paths_to_root
                 .iter()
                 .map(|p| {
@@ -470,9 +486,10 @@ impl VulnScanner {
             let clusters = self.cluster_advisories(&pkg_advisories);
 
             for cluster in clusters {
-                if let Some(finding) =
+                if let Some(mut finding) =
                     self.merge_cluster_into_finding(pkg, is_transitive, &paths_strings, &cluster)
                 {
+                    finding.is_dev = is_dev;
                     vulnerabilities.push(finding);
                 }
             }
@@ -578,8 +595,8 @@ impl VulnScanner {
             manifests_analysed: 1,
             manifests_skipped: 0,
             packages_discovered: total_pkgs,
-            packages_resolved: total_pkgs,
-            packages_unresolved: 0,
+            packages_resolved: total_pkgs.saturating_sub(packages_unresolved),
+            packages_unresolved,
             packages_checked,
             source_files_discovered: 0,
             source_files_analysed: 0,
@@ -593,10 +610,12 @@ impl VulnScanner {
         };
 
         let vulns_count = vulnerabilities.len();
+        let cycle_paths = dep_graph.find_cycles(3);
         Ok(ScanResult {
             scanned_packages_count: total_pkgs,
             vulnerabilities_count: vulns_count,
-            has_cycles: dep_graph.has_cycles(),
+            has_cycles: !cycle_paths.is_empty(),
+            cycle_paths,
             vulnerabilities,
             supply_chain_findings: health_findings,
             code_findings: Vec::new(),
@@ -1726,6 +1745,7 @@ impl VulnScanner {
             exploit_maturity,
             poc_urls,
             kev_sources,
+            is_dev: false,
         };
         finding.priority_score = finding.compute_priority_score();
 

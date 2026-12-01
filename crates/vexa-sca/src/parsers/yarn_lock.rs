@@ -4,7 +4,7 @@ use crate::core::dep_graph::{DepGraph, NodeInfo, PkgManagerInfo};
 use crate::types::PkgInfo;
 use serde_json::Value;
 use serde_yaml::Value as YamlValue;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::Path;
 
@@ -72,6 +72,7 @@ impl YarnLockParser {
         };
 
         let mut spec_to_node_id: HashMap<String, String> = HashMap::new();
+        let mut name_to_node_ids: HashMap<String, Vec<(String, String)>> = HashMap::new();
 
         for (spec, data) in &entries {
             let name = match Self::extract_pkg_name_from_spec(spec) {
@@ -94,6 +95,11 @@ impl YarnLockParser {
                 spec_to_node_id.insert(normalized_spec, node_id.clone());
             }
 
+            let candidates = name_to_node_ids.entry(name).or_default();
+            if !candidates.iter().any(|(_, id)| id == &node_id) {
+                candidates.push((version.clone(), node_id.clone()));
+            }
+
             graph.add_node(
                 node_id,
                 pkg_info.id,
@@ -105,30 +111,63 @@ impl YarnLockParser {
             );
         }
 
-        // Direct deps
-        let mut root_deps = HashMap::new();
-        if let Some(deps) = manifest.get("dependencies").and_then(|d| d.as_object()) {
-            for (k, v) in deps {
-                root_deps.insert(k.clone(), v.as_str().unwrap_or("").to_string());
-            }
-        }
-        if include_dev {
-            if let Some(dev) = manifest.get("devDependencies").and_then(|d| d.as_object()) {
-                for (k, v) in dev {
-                    root_deps.insert(k.clone(), v.as_str().unwrap_or("").to_string());
+        let mut resolutions: HashMap<String, String> = HashMap::new();
+        if let Some(res_obj) = manifest.get("resolutions").and_then(|r| r.as_object()) {
+            for (k, v) in res_obj {
+                if let Some(ver) = v.as_str() {
+                    resolutions.insert(k.clone(), ver.to_string());
                 }
             }
         }
 
-        for (dep_name, dep_range) in root_deps {
-            let clean_range = dep_range.strip_prefix("npm:").unwrap_or(&dep_range);
-            let query_spec = if dep_range.starts_with("npm:") {
-                clean_range.to_string()
-            } else {
-                format!("{}@{}", dep_name, clean_range)
-            };
-            if let Some(child_node_id) = spec_to_node_id.get(&query_spec) {
-                let _ = graph.add_edge(&graph.root_node_id.clone(), child_node_id);
+        // Direct deps: track prod vs dev separately so we can label dev-only subgraphs accurately
+        let mut prod_deps = HashMap::new();
+        for section in ["dependencies", "optionalDependencies"] {
+            if let Some(deps) = manifest.get(section).and_then(|d| d.as_object()) {
+                for (k, v) in deps {
+                    prod_deps.insert(k.clone(), v.as_str().unwrap_or("").to_string());
+                }
+            }
+        }
+        let mut dev_deps = HashMap::new();
+        if include_dev {
+            if let Some(dev) = manifest.get("devDependencies").and_then(|d| d.as_object()) {
+                for (k, v) in dev {
+                    if !prod_deps.contains_key(k) {
+                        dev_deps.insert(k.clone(), v.as_str().unwrap_or("").to_string());
+                    }
+                }
+            }
+        }
+
+        let mut prod_roots = Vec::new();
+        let mut dev_roots = Vec::new();
+        let root_id = graph.root_node_id.clone();
+
+        for (dep_name, dep_range) in &prod_deps {
+            if let Some(child_node_id) = Self::resolve_child_node_id(
+                &spec_to_node_id,
+                &name_to_node_ids,
+                &resolutions,
+                None,
+                dep_name,
+                dep_range,
+            ) {
+                let _ = graph.add_edge(&root_id, &child_node_id);
+                prod_roots.push(child_node_id);
+            }
+        }
+        for (dep_name, dep_range) in &dev_deps {
+            if let Some(child_node_id) = Self::resolve_child_node_id(
+                &spec_to_node_id,
+                &name_to_node_ids,
+                &resolutions,
+                None,
+                dep_name,
+                dep_range,
+            ) {
+                let _ = graph.add_edge(&root_id, &child_node_id);
+                dev_roots.push(child_node_id);
             }
         }
 
@@ -138,17 +177,128 @@ impl YarnLockParser {
                 Some(id) => id.clone(),
                 None => continue,
             };
+            let parent_name = Self::extract_pkg_name_from_spec(spec);
 
             for (child_name, child_range) in &data.dependencies {
-                let clean_range = child_range.strip_prefix("npm:").unwrap_or(child_range);
-                let child_spec = format!("{}@{}", child_name, clean_range);
-                if let Some(child_node_id) = spec_to_node_id.get(&child_spec) {
-                    let _ = graph.add_edge(&parent_node_id, child_node_id);
+                if let Some(child_node_id) = Self::resolve_child_node_id(
+                    &spec_to_node_id,
+                    &name_to_node_ids,
+                    &resolutions,
+                    parent_name.as_deref(),
+                    child_name,
+                    child_range,
+                ) {
+                    let _ = graph.add_edge(&parent_node_id, &child_node_id);
+                }
+            }
+        }
+
+        // Propagate dev-only scope: any node reachable from dev_roots (and not from prod_roots) is "dev".
+        if !dev_roots.is_empty() {
+            let mut prod_reachable = HashSet::new();
+            let mut queue: VecDeque<String> = prod_roots.into_iter().collect();
+            while let Some(nid) = queue.pop_front() {
+                if !prod_reachable.insert(nid.clone()) {
+                    continue;
+                }
+                if let Some(node) = graph.nodes.get(&nid) {
+                    for dep_id in &node.deps {
+                        if !prod_reachable.contains(dep_id) {
+                            queue.push_back(dep_id.clone());
+                        }
+                    }
+                }
+            }
+
+            let mut dev_reachable = HashSet::new();
+            let mut dqueue: VecDeque<String> = dev_roots.into_iter().collect();
+            while let Some(nid) = dqueue.pop_front() {
+                if !dev_reachable.insert(nid.clone()) {
+                    continue;
+                }
+                if let Some(node) = graph.nodes.get(&nid) {
+                    for dep_id in &node.deps {
+                        if !dev_reachable.contains(dep_id) {
+                            dqueue.push_back(dep_id.clone());
+                        }
+                    }
+                }
+            }
+
+            for nid in dev_reachable {
+                if !prod_reachable.contains(&nid) {
+                    if let Some(node) = graph.nodes.get_mut(&nid) {
+                        node.info.scope = "dev".to_string();
+                    }
                 }
             }
         }
 
         Ok(graph)
+    }
+
+    fn resolve_child_node_id(
+        spec_to_node_id: &HashMap<String, String>,
+        name_to_node_ids: &HashMap<String, Vec<(String, String)>>,
+        resolutions: &HashMap<String, String>,
+        parent_name: Option<&str>,
+        child_name: &str,
+        child_range: &str,
+    ) -> Option<String> {
+        let clean_range = child_range.strip_prefix("npm:").unwrap_or(child_range);
+        let query_spec = if child_range.starts_with("npm:") && clean_range.contains('@') {
+            clean_range.to_string()
+        } else {
+            format!("{}@{}", child_name, clean_range)
+        };
+        if let Some(id) = spec_to_node_id.get(&query_spec) {
+            return Some(id.clone());
+        }
+        let npm_spec = format!("{}@npm:{}", child_name, clean_range);
+        if let Some(id) = spec_to_node_id.get(&npm_spec) {
+            return Some(id.clone());
+        }
+
+        // Check Yarn `resolutions` (either `parent/child` or `child`)
+        if let Some(p_name) = parent_name {
+            let scoped_key = format!("{}/{}", p_name, child_name);
+            if let Some(res_range) = resolutions.get(&scoped_key) {
+                let res_clean = res_range.strip_prefix("npm:").unwrap_or(res_range);
+                if let Some(id) = spec_to_node_id
+                    .get(&format!("{}@{}", child_name, res_clean))
+                    .or_else(|| spec_to_node_id.get(&format!("{}@npm:{}", child_name, res_clean)))
+                {
+                    return Some(id.clone());
+                }
+            }
+        }
+        if let Some(res_range) = resolutions.get(child_name) {
+            let res_clean = res_range.strip_prefix("npm:").unwrap_or(res_range);
+            if let Some(id) = spec_to_node_id
+                .get(&format!("{}@{}", child_name, res_clean))
+                .or_else(|| spec_to_node_id.get(&format!("{}@npm:{}", child_name, res_clean)))
+            {
+                return Some(id.clone());
+            }
+        }
+
+        // Fallback: semver range match or unique resolved version for `child_name`
+        if let Some(candidates) = name_to_node_ids.get(child_name) {
+            if let Ok(req) = semver::VersionReq::parse(clean_range) {
+                for (ver_str, id) in candidates {
+                    if let Ok(ver) = semver::Version::parse(ver_str) {
+                        if req.matches(&ver) {
+                            return Some(id.clone());
+                        }
+                    }
+                }
+            }
+            if candidates.len() == 1 {
+                return Some(candidates[0].1.clone());
+            }
+        }
+
+        None
     }
 
     /// Extracts canonical npm package name from a Yarn descriptor such as:
@@ -360,6 +510,63 @@ __metadata:
         assert!(
             names.contains(&"minimist"),
             "npm: alias must resolve to canonical package 'minimist'"
+        );
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_yarn_berry_dev_scope_and_resolutions_linking() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("vexa_yarn_resolutions_{}", std::process::id()));
+        let _ = fs::create_dir_all(&temp_dir);
+
+        let pkg_json = r#"{
+            "name": "res-app",
+            "version": "1.0.0",
+            "dependencies": {
+                "cross-env": "^10.1.0"
+            },
+            "devDependencies": {
+                "mocha": "^11.7.6"
+            },
+            "resolutions": {
+                "serialize-javascript": "^7.0.5"
+            }
+        }"#;
+
+        let berry_lock = r#"__metadata:
+  version: 8
+
+"cross-env@npm:^10.1.0":
+  version: 10.1.0
+  dependencies:
+    cross-spawn: "npm:^7.0.6"
+
+"cross-spawn@npm:^7.0.6":
+  version: 7.0.6
+
+"mocha@npm:^11.7.6":
+  version: 11.7.6
+  dependencies:
+    serialize-javascript: "npm:^6.0.2"
+
+"serialize-javascript@npm:^7.0.5":
+  version: 7.0.7
+"#;
+
+        fs::write(temp_dir.join("package.json"), pkg_json).unwrap();
+        fs::write(temp_dir.join("yarn.lock"), berry_lock).unwrap();
+
+        let graph = YarnLockParser::parse(&temp_dir, true).expect("should parse Yarn Berry");
+        assert!(!graph.is_dev_only("cross-spawn@7.0.6"));
+        assert!(graph.is_dev_only("mocha@11.7.6"));
+        assert!(graph.is_dev_only("serialize-javascript@7.0.7"));
+
+        let paths = graph.pkg_paths_to_root("serialize-javascript@7.0.7", 4);
+        assert!(
+            !paths.is_empty(),
+            "serialize-javascript resolved via resolutions must remain connected to mocha"
         );
 
         let _ = fs::remove_dir_all(&temp_dir);

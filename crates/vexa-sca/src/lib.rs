@@ -188,40 +188,77 @@ pub async fn scan_project(
         policy_engine.filter_vulnerabilities(&raw_scan_result.vulnerabilities, None);
 
     // 4. Run Reachability Analysis & Usage Signals (FR-001, FR-007a)
-    // BUG-005 Fix: Scope WorkspaceAstIndex per manifest directory root instead of invalidating
-    // reachability across the workspace in monorepos.
+    // Scope each source file to its nearest-ancestor manifest directory so monorepo
+    // sub-projects/labs do not leak reachability into sibling or root package versions.
     let max_f = options.max_source_files.unwrap_or(10_000);
     let reachability_engine = ReachabilityEngine::new_with_limit(project_dir, max_f);
 
     if multiple_project_scopes && !detection.projects.is_empty() {
-        let mut engines_by_dir: std::collections::HashMap<std::path::PathBuf, ReachabilityEngine> =
-            std::collections::HashMap::new();
+        let project_root_canon = project_dir
+            .canonicalize()
+            .unwrap_or_else(|_| project_dir.to_path_buf());
 
-        for proj in &detection.projects {
-            if let Some(dir) = proj.manifest_file.parent() {
-                let dir_buf = dir.to_path_buf();
-                engines_by_dir
-                    .entry(dir_buf.clone())
-                    .or_insert_with(|| ReachabilityEngine::new_with_limit(&dir_buf, max_f));
+        let project_rel_dirs: Vec<String> = detection
+            .projects
+            .iter()
+            .map(|proj| {
+                let dir = proj.manifest_file.parent().unwrap_or(project_dir);
+                let dir_canon = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+                dir_canon
+                    .strip_prefix(&project_root_canon)
+                    .or_else(|_| dir.strip_prefix(project_dir))
+                    .map(|p| p.to_string_lossy().replace('\\', "/").trim_matches('/').to_string())
+                    .unwrap_or_default()
+            })
+            .collect();
+
+        // Precompute the deepest owning project directory (relative to project_dir) for every
+        // indexed relative file path.
+        let mut unique_rel_dirs: Vec<String> = project_rel_dirs.clone();
+        unique_rel_dirs.sort_by_key(|a| std::cmp::Reverse(a.len()));
+        unique_rel_dirs.dedup();
+
+        let owner_for_rel_file = |rel_file: &str| -> String {
+            let norm_file = rel_file.replace('\\', "/");
+            for dir_rel in &unique_rel_dirs {
+                if dir_rel.is_empty() {
+                    return String::new();
+                }
+                if norm_file == *dir_rel
+                    || norm_file.starts_with(&format!("{}/", dir_rel))
+                {
+                    return dir_rel.clone();
+                }
             }
-        }
+            String::new()
+        };
 
         for finding in &mut active {
-            let target_engine = detection
+            let matching_dirs: std::collections::HashSet<&str> = detection
                 .projects
                 .iter()
-                .find_map(|proj| {
-                    if proj.graph.pkgs.values().any(|p| p.name == finding.package) {
-                        proj.manifest_file
-                            .parent()
-                            .and_then(|dir| engines_by_dir.get(dir))
+                .zip(project_rel_dirs.iter())
+                .filter_map(|(proj, dir_rel)| {
+                    let has_pkg = proj.graph.pkgs.values().any(|p| {
+                        p.name.eq_ignore_ascii_case(&finding.package)
+                            && p.version == finding.version
+                    });
+                    if has_pkg {
+                        Some(dir_rel.as_str())
                     } else {
                         None
                     }
                 })
-                .unwrap_or(&reachability_engine);
+                .collect();
 
-            let (reach, usage) = target_engine.check_vulnerability_and_usage(finding);
+            let (reach, usage) = if matching_dirs.is_empty() {
+                reachability_engine.check_vulnerability_and_usage(finding)
+            } else {
+                reachability_engine.check_vulnerability_and_usage_with_scope(finding, |rel_file| {
+                    let owner = owner_for_rel_file(rel_file);
+                    matching_dirs.contains(owner.as_str())
+                })
+            };
             finding.reason_code = reach.reason_code;
             finding.reachability = Some(reach);
             finding.usage_signal = usage;
@@ -319,6 +356,15 @@ pub async fn scan_project(
         );
         sc_findings.extend(pkg_sc);
     }
+    let mut seen_sc = std::collections::HashSet::new();
+    sc_findings.retain(|f| {
+        seen_sc.insert((
+            f.rule_id.clone(),
+            f.file_path.clone(),
+            f.line,
+            f.message.clone(),
+        ))
+    });
     raw_scan_result.supply_chain_findings = sc_findings;
 
     // Determine ScanStatus (FR-005, FR-010a)
@@ -379,14 +425,38 @@ pub async fn scan_project(
     }
 
     // 6. Generate remediations
-    let remediations = Remediator::generate_remediation(&raw_scan_result.vulnerabilities);
+    let remediations = Remediator::generate_remediation_for_manager(
+        &raw_scan_result.vulnerabilities,
+        Some(detection.graph.pkg_manager.name.as_str()),
+    );
 
-    // 7. License audit
+    // 7. License audit (with cached npm + PyPI registry fallback when local metadata is absent)
     let license_audit = if options.licenses {
-        Some(LicenseScanner::scan_graph_licenses(
+        let mut license_overrides = LicenseScanner::fetch_missing_npm_licenses(
             &detection.graph,
             project_dir,
-        ))
+            options.offline_db.is_some(),
+        )
+        .await;
+        let pypi_overrides = LicenseScanner::fetch_missing_pypi_licenses(
+            &detection.graph,
+            project_dir,
+            options.offline_db.is_some(),
+        )
+        .await;
+        license_overrides.extend(pypi_overrides);
+        if license_overrides.is_empty() {
+            Some(LicenseScanner::scan_graph_licenses(
+                &detection.graph,
+                project_dir,
+            ))
+        } else {
+            Some(LicenseScanner::scan_graph_licenses_with_overrides(
+                &detection.graph,
+                project_dir,
+                Some(&license_overrides),
+            ))
+        }
     } else {
         None
     };

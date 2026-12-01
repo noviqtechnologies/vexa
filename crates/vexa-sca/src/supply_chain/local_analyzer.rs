@@ -354,14 +354,27 @@ impl LocalSupplyChainAnalyzer {
                                 has_pr_target = true;
                             }
 
-                            // Rule SC-014: unpinned actions (e.g. uses: actions/checkout@v2 or @main)
-                            if trimmed.starts_with("uses:") {
-                                let action_ref = trimmed.trim_start_matches("uses:").trim();
+                            // Rule SC-014: unpinned actions (e.g. uses: actions/checkout@v2 or - uses: actions/checkout@main)
+                            let uses_candidate = trimmed
+                                .strip_prefix('-')
+                                .map(str::trim_start)
+                                .unwrap_or(trimmed);
+                            if uses_candidate.starts_with("uses:") {
+                                let raw_ref = uses_candidate.trim_start_matches("uses:").trim();
+                                let action_ref = if let Some(rest) = raw_ref.strip_prefix('\'') {
+                                    rest.split('\'').next().unwrap_or(rest).trim()
+                                } else if let Some(rest) = raw_ref.strip_prefix('"') {
+                                    rest.split('"').next().unwrap_or(rest).trim()
+                                } else {
+                                    raw_ref.split('#').next().unwrap_or(raw_ref).trim()
+                                };
                                 if let Some((action_name, git_ref)) = action_ref.split_once('@') {
+                                    let action_name = action_name.trim();
+                                    let git_ref = git_ref.trim();
                                     if !action_name.starts_with("./")
                                         && !action_name.starts_with("docker://")
                                     {
-                                        // 40-char SHA check
+                                        // 40-char immutable commit SHA check (ignoring inline `# vX` comments)
                                         let is_sha = git_ref.len() == 40
                                             && git_ref.chars().all(|c| c.is_ascii_hexdigit());
                                         if !is_sha {
@@ -1089,16 +1102,50 @@ impl LocalSupplyChainAnalyzer {
             }
 
             // Rule SC-007: Sensitive Filesystem Access
+            // Require an actual filesystem/process/network I/O sink and exclude policy regexes, UI rule tables, and doc/HTML strings.
+            let has_sensitive_path = code_inspect.contains(".ssh/id_rsa")
+                || code_inspect.contains(".ssh/id_ed25519")
+                || code_inspect.contains(".aws/credentials")
+                || code_inspect.contains(".npmrc")
+                || code_inspect.contains(".kube/config")
+                || code_inspect.contains("/etc/passwd")
+                || code_inspect.contains("/etc/shadow")
+                || code_inspect.contains("/proc/self/mem");
+
+            let is_policy_or_ui_metadata = trimmed.contains("pattern:")
+                || trimmed.contains("^(?!")
+                || trimmed.contains("validators:")
+                || trimmed.contains("riskLevel:")
+                || trimmed.contains("category:")
+                || trimmed.contains("<td>")
+                || trimmed.contains("<tr>")
+                || trimmed.starts_with('|');
+
+            let has_io_or_exec_sink = code_inspect.contains("fs::")
+                || code_inspect.contains("File::")
+                || code_inspect.contains("std::fs")
+                || code_inspect.contains("fs.")
+                || code_inspect.contains("readFile")
+                || code_inspect.contains("read_to_string")
+                || code_inspect.contains("os.ReadFile")
+                || code_inspect.contains("os.Open")
+                || code_inspect.contains("ioutil.ReadFile")
+                || code_inspect.contains("open(")
+                || code_inspect.contains("fopen(")
+                || code_inspect.contains("Path(")
+                || code_inspect.contains("cat ")
+                || code_inspect.contains("cp ")
+                || code_inspect.contains("scp ")
+                || code_inspect.contains("tar ")
+                || code_inspect.contains("curl ")
+                || code_inspect.contains("base64 ")
+                || code_inspect.contains("head ")
+                || code_inspect.contains("tail ");
 
             if !is_diagnostic_or_string_literal
-                && (code_inspect.contains(".ssh/id_rsa")
-                    || code_inspect.contains(".ssh/id_ed25519")
-                    || code_inspect.contains(".aws/credentials")
-                    || code_inspect.contains(".npmrc")
-                    || code_inspect.contains(".kube/config")
-                    || code_inspect.contains("/etc/passwd")
-                    || code_inspect.contains("/etc/shadow")
-                    || code_inspect.contains("/proc/self/mem"))
+                && !is_policy_or_ui_metadata
+                && has_sensitive_path
+                && has_io_or_exec_sink
             {
                 findings.push(SupplyChainFinding {
                     rule_id: "SC-007".to_string(),
@@ -1113,8 +1160,14 @@ impl LocalSupplyChainAnalyzer {
             }
 
             // Rule SC-003: Dynamic Code Evaluation
+            // Match bare `eval(` (or `builtins.eval(` / `window.eval(` / `globalThis.eval(`),
+            // NOT object method calls like `ImageMath.eval(...)` or PyTorch `model.eval()`.
+            let has_bare_eval = contains_bare_call(code_inspect, "eval")
+                || code_inspect.contains("builtins.eval(")
+                || code_inspect.contains("window.eval(")
+                || code_inspect.contains("globalThis.eval(");
             if is_script_lang
-                && (code_inspect.contains("eval(")
+                && (has_bare_eval
                     || code_inspect.contains("new Function(")
                     || code_inspect.contains("vm.runInNewContext(")
                     || code_inspect.contains("vm.runInThisContext(")
@@ -1354,15 +1407,59 @@ impl LocalSupplyChainAnalyzer {
         }
     }
 
-    /// Check package name for typosquatting against top packages list (SC-010)
-    pub fn check_package(name: &str, _version: &str, _ecosystem: &str) -> Vec<SupplyChainFinding> {
+    /// Check package name and version for typosquatting (SC-010) and malicious version indicators (SC-020).
+    pub fn check_package(name: &str, version: &str, ecosystem: &str) -> Vec<SupplyChainFinding> {
         let mut findings = Vec::new();
         let lower = name.to_lowercase();
+        let ver_lower = version.to_lowercase();
+
+        // SC-020: Flag explicit malicious/backdoor/trojan version tags (e.g. `1.9.2-malicious`)
+        if ver_lower.contains("malicious")
+            || ver_lower.contains("backdoor")
+            || ver_lower.contains("trojan")
+        {
+            findings.push(SupplyChainFinding {
+                rule_id: "SC-020".to_string(),
+                signal_name: "malicious_package_version".to_string(),
+                severity: SeverityLevel::Critical,
+                message: format!(
+                    "Package '{}@{}' ({}) carries an explicit malicious/backdoor version indicator",
+                    name, version, ecosystem
+                ),
+                file_path: None,
+                line: None,
+                snippet: None,
+            });
+        }
+
+        // Go modules are domain-qualified (e.g. `github.com/org/repo`), not flat registry names.
+        if ecosystem.eq_ignore_ascii_case("go") && lower.contains('/') {
+            return findings;
+        }
 
         // Established, verified packages that must never be falsely flagged as typosquats or scope confusion
         const KNOWN_LEGITIMATE_PACKAGES: &[&str] = &[
             "react-redux",
             "is-regex",
+            "is-glob",
+            "is-extglob",
+            "is-number",
+            "is-plain-object",
+            "is-extendable",
+            "is-buffer",
+            "is-stream",
+            "touch",
+            "pug",
+            "ip",
+            "ansi-regex",
+            "fancy-regex",
+            "safe-regex-test",
+            "opaque-debug",
+            "fs_extra",
+            "sha1",
+            "chai",
+            "nix",
+            "piper",
             "react-router",
             "react-router-dom",
             "react-router-hash-link",
@@ -1386,7 +1483,6 @@ impl LocalSupplyChainAnalyzer {
             "cookie-parser",
             "express-session",
             "query-string",
-            "safe-regex-test",
             "safe-array-concat",
             "side-channel",
             "side-channel-list",
@@ -1404,11 +1500,70 @@ impl LocalSupplyChainAnalyzer {
             "http",
             "tokio-rustls",
             "hyper-rustls",
+            "python-dotenv",
+            "flask-sqlalchemy",
+            "flask-login",
+            "flask-cors",
+            "flask-wtf",
+            "flask-migrate",
+            "django-allauth",
+            "django-crispy-forms",
+            "djangorestframework",
+            "django-cors-headers",
+            "django-filter",
+            "requests-oauthlib",
+            "argon2-cffi",
+            "argon2-cffi-bindings",
+            "python-dateutil",
+            "python-jose",
+            "python-multipart",
+            "pydantic-settings",
+            "typing-extensions",
+            "charset-normalizer",
+            "crispy-bootstrap4",
+            "dj-database-url",
+            "scikit-learn",
+            "opencv-python",
+            "beautifulsoup4",
+            "python3-openid",
+            "defusedxml",
         ];
 
         if KNOWN_LEGITIMATE_PACKAGES.contains(&lower.as_str()) {
             return findings;
         }
+
+        // Ecosystem-specific popular targets that should not trigger cross-ecosystem false positives
+        // (e.g. npm `touch` vs PyPI `torch`).
+        const PYPI_ONLY_POPULAR: &[&str] = &[
+            "torch", "pip", "numpy", "scipy", "pandas", "django", "flask", "fastapi", "pytest",
+            "pydantic", "requests", "urllib3", "boto3", "botocore", "setuptools", "wheel",
+            "pillow", "cryptography", "sqlalchemy", "celery",
+        ];
+        let is_npm = ecosystem.eq_ignore_ascii_case("npm");
+
+        // A package that is itself in the popular packages baseline must never be flagged against another popular package.
+        if popular_packages()
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(&lower))
+        {
+            return findings;
+        }
+
+        // Generic nouns that commonly appear in legitimate `<adj>-<noun>` utility packages
+        const GENERIC_SCOPE_NOUNS: &[&str] = &[
+            "regex", "debug", "http", "core", "utils", "test", "cli", "dom", "node", "json",
+            "yaml", "xml", "url", "path", "fs", "io", "net", "tls", "ssl", "auth", "jwt", "sql",
+            "db", "log", "err", "time", "date", "math", "rand", "hash", "hex", "utf8", "tar",
+            "zip", "css", "html", "ast", "wasm", "rpc", "grpc", "sys", "env", "fmt", "os",
+            "glob", "bytes", "stream", "buffer", "cache", "store", "queue", "stack", "graph",
+            "tree", "parse", "token", "match", "clone", "merge", "fetch", "proxy", "watch",
+            "serve", "build", "lint", "types", "color", "style", "theme", "icons", "fonts",
+            "chart", "table", "modal", "input", "forms", "check", "guard", "route", "hooks",
+            "state", "props", "event", "async", "retry", "limit", "delay", "timer", "clock",
+            "count", "index", "range", "slice", "chunk", "split", "clean", "strip", "trim",
+            "files", "paths", "spawn", "shell", "pipes", "ports", "hosts", "quote",
+        ];
 
         // 1. Homoglyph / confusable normalization
         let homoglyph_norm = lower
@@ -1423,10 +1578,14 @@ impl LocalSupplyChainAnalyzer {
             if lower == pop.as_str() {
                 continue;
             }
+            if is_npm && PYPI_ONLY_POPULAR.contains(&pop.as_str()) {
+                continue;
+            }
             let pop_len = pop.len();
 
-            // Fast length pruning: distance 1 is only possible if |len1 - len2| <= 1
-            if (lower_len as isize - pop_len as isize).abs() <= 1 {
+            // Fast length pruning: distance 1 is only meaningful for popular names >= 5 chars
+            // (short 2-4 char names like `nx`, `chi`, `sha2` collide with unrelated legitimate words).
+            if pop_len >= 5 && (lower_len as isize - pop_len as isize).abs() <= 1 {
                 let dist = damerau_levenshtein_distance(&lower, pop);
                 if dist == 1 {
                     findings.push(SupplyChainFinding {
@@ -1462,10 +1621,20 @@ impl LocalSupplyChainAnalyzer {
                 break;
             }
 
-            // Scope confusion match: e.g. "types-node" vs "node" or "angular-core" vs "angular"
+            // Scope confusion match: e.g. "evil-lodash" vs "lodash", excluding generic noun suffixes
+            // and standard ecosystem/framework plugin prefixes (e.g. `python-dotenv`, `flask-sqlalchemy`).
+            const ECOSYSTEM_PREFIXES: &[&str] = &[
+                "python", "py", "flask", "django", "pytest", "fastapi", "aws", "azure", "google",
+            ];
             if lower.contains('-') {
                 let parts: Vec<&str> = lower.split('-').collect();
-                if parts.len() == 2 && parts[1] == pop && !pop.is_empty() && parts[0].len() <= 6 {
+                if parts.len() == 2
+                    && parts[1] == pop
+                    && pop_len >= 4
+                    && !GENERIC_SCOPE_NOUNS.contains(&parts[1])
+                    && !ECOSYSTEM_PREFIXES.contains(&parts[0])
+                    && parts[0].len() <= 6
+                {
                     findings.push(SupplyChainFinding {
                         rule_id: "SC-010".to_string(),
                         signal_name: "typosquat_top_10k".to_string(),
@@ -1485,6 +1654,25 @@ impl LocalSupplyChainAnalyzer {
 
         findings
     }
+}
+
+/// Returns true if `code` contains a bare function call `<fn_name>(` not preceded by
+/// `.` or an identifier character (e.g. matches `eval(x)` but not `ImageMath.eval(x)`).
+fn contains_bare_call(code: &str, fn_name: &str) -> bool {
+    let needle = format!("{}(", fn_name);
+    let mut start = 0;
+    while let Some(rel) = code[start..].find(&needle) {
+        let idx = start + rel;
+        let prev_char = code[..idx].chars().next_back();
+        let is_qualified_or_ident = prev_char.is_some_and(|c| {
+            c == '.' || c.is_ascii_alphanumeric() || c == '_' || c == '$'
+        });
+        if !is_qualified_or_ident {
+            return true;
+        }
+        start = idx + needle.len();
+    }
+    false
 }
 
 /// Directories never walked by workspace supply-chain scans (vendored, generated, cache, VCS, tests).
@@ -1609,7 +1797,19 @@ mod tests {
 
     #[test]
     fn test_known_legitimate_rust_crates_not_flagged_as_typosquats() {
-        for pkg in ["http", "tokio-rustls", "hyper-rustls"] {
+        for pkg in [
+            "http",
+            "tokio-rustls",
+            "hyper-rustls",
+            "fancy-regex",
+            "opaque-debug",
+            "fs_extra",
+            "sha1",
+            "ansi-regex",
+            "chai",
+            "nix",
+            "piper",
+        ] {
             let findings = LocalSupplyChainAnalyzer::check_package(pkg, "1.0.0", "crates.io");
             assert!(
                 !findings.iter().any(|f| f.rule_id == "SC-010"),
@@ -1617,6 +1817,78 @@ mod tests {
                 pkg
             );
         }
+    }
+
+    #[test]
+    fn test_known_npm_packages_not_flagged_and_malicious_version_detected() {
+        for pkg in [
+            "pug",
+            "ip",
+            "is-glob",
+            "dir-glob",
+            "fast-glob",
+            "pretty-bytes",
+            "random-bytes",
+            "shell-quote",
+            "emoji-regex",
+            "astral-regex",
+            "proc-log",
+            "text-hex",
+            "he",
+            "touch",
+        ] {
+            let findings = LocalSupplyChainAnalyzer::check_package(pkg, "1.0.0", "npm");
+            assert!(
+                !findings.iter().any(|f| f.rule_id == "SC-010"),
+                "Expected legitimate npm package '{}' not to trigger SC-010",
+                pkg
+            );
+        }
+
+        let scope_sq = LocalSupplyChainAnalyzer::check_package("evil-lodash", "1.0.0", "npm");
+        assert!(
+            scope_sq.iter().any(|f| f.rule_id == "SC-010"),
+            "Expected scope confusion package 'evil-lodash' to trigger SC-010"
+        );
+
+        let mal = LocalSupplyChainAnalyzer::check_package(
+            "org.tukaani:xz",
+            "1.9.2-malicious",
+            "Maven",
+        );
+        assert!(
+            mal.iter()
+                .any(|f| f.rule_id == "SC-020" && f.severity == SeverityLevel::Critical),
+            "Expected explicit malicious version tag to trigger SC-020"
+        );
+    }
+
+    #[test]
+    fn test_sc007_ignores_policy_regex_and_ui_tables_but_flags_real_io() {
+        let benign = r#"
+const SAFE_MODE_RULES = [
+  { name: 'Block AWS credentials', category: 'Sensitive File Paths', pattern: '.aws/credentials', riskLevel: 'critical' },
+  { name: 'Block /etc/shadow', category: 'Sensitive File Paths', pattern: '/etc/shadow', riskLevel: 'critical' },
+]
+const yaml = `pattern: "^(?!.*(\\.env|id_rsa|\\.aws/credentials)).*$"`
+"#;
+        let benign_findings =
+            LocalSupplyChainAnalyzer::analyze_file_content(Path::new("SafeMode.tsx"), benign);
+        assert!(
+            !benign_findings.iter().any(|f| f.rule_id == "SC-007"),
+            "Policy/UI rules should not trigger SC-007"
+        );
+
+        let malicious = r#"
+const fs = require('fs');
+const data = fs.readFileSync('/etc/shadow', 'utf8');
+"#;
+        let mal_findings =
+            LocalSupplyChainAnalyzer::analyze_file_content(Path::new("steal.js"), malicious);
+        assert!(
+            mal_findings.iter().any(|f| f.rule_id == "SC-007"),
+            "Actual fs.readFileSync('/etc/shadow') must trigger SC-007"
+        );
     }
 
     #[test]
@@ -1797,6 +2069,56 @@ mod tests {
     }
 
     #[test]
+    fn test_sc014_handles_sha_with_inline_comments_and_yaml_list_dashes() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "vexa_sc014_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let wf_dir = temp_dir.join(".github").join("workflows");
+        std::fs::create_dir_all(&wf_dir).unwrap();
+        std::fs::write(
+            wf_dir.join("ci.yml"),
+            r#"name: CI
+on: [push]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Setup Go
+        uses: actions/setup-go@6c1fd22b67f7a7c42ad9a45c0f4197434035e429 # v5
+      - uses: "actions/cache@0c45773b623bea8c8e75f6c82b208c3cf99b4f9f" # v4
+      - uses: ./local-action
+      - uses: docker://alpine:3.18
+      - uses: codecov/codecov-action@v1 # unpinned list item
+      - name: Unpinned step
+        uses: actions/upload-artifact@v4
+"#,
+        )
+        .unwrap();
+
+        let findings = LocalSupplyChainAnalyzer::scan_workspace(&temp_dir);
+        let _ = std::fs::remove_dir_all(&temp_dir);
+
+        let sc014: Vec<_> = findings.iter().filter(|f| f.rule_id == "SC-014").collect();
+        assert_eq!(
+            sc014.len(),
+            2,
+            "expected exactly 2 SC-014 findings (the two unpinned tags), got: {:?}",
+            sc014
+        );
+        assert!(sc014
+            .iter()
+            .any(|f| f.message.contains("codecov/codecov-action@v1")));
+        assert!(sc014
+            .iter()
+            .any(|f| f.message.contains("actions/upload-artifact@v4")));
+    }
+
+    #[test]
     fn embedded_popular_packages_json_loads_baseline() {
         let pkgs = popular_packages();
         assert!(pkgs.len() >= 150, "expected baseline popular packages");
@@ -1804,5 +2126,31 @@ mod tests {
         assert!(pkgs.iter().any(|p| p == "requests"));
         assert!(pkgs.iter().any(|p| p == "tokio"));
         assert!(pkgs.iter().any(|p| p == "log4j-core"));
+    }
+
+    #[test]
+    fn test_pypi_legitimate_ecosystem_packages_not_flagged_as_typosquats() {
+        for (pkg, ver) in [
+            ("python-dotenv", "0.21.1"),
+            ("flask-sqlalchemy", "3.1.1"),
+            ("Flask-SQLAlchemy", "3.1.1"),
+            ("django-allauth", "0.52.0"),
+        ] {
+            let findings = LocalSupplyChainAnalyzer::check_package(pkg, ver, "PyPI");
+            assert!(
+                !findings.iter().any(|f| f.rule_id == "SC-010"),
+                "Legitimate package {} must not trigger SC-010: {:?}",
+                pkg,
+                findings
+            );
+        }
+    }
+
+    #[test]
+    fn test_sc003_ignores_method_eval_but_flags_bare_eval() {
+        assert!(!contains_bare_call("output = ImageMath.eval(expression)", "eval"));
+        assert!(!contains_bare_call("model.eval()", "eval"));
+        assert!(contains_bare_call("output = eval(expression)", "eval"));
+        assert!(contains_bare_call("eval(user_input)", "eval"));
     }
 }

@@ -416,6 +416,9 @@ pub struct VulnerabilityFinding {
     /// Provenance of the KEV match (`CISA-KEV`, `ENISA-EUVD`, `CUSTOM-KEV`); empty when not in any KEV catalog.
     #[serde(default)]
     pub kev_sources: Vec<String>,
+    /// True when every resolved occurrence of this package in the dependency graph is dev/test-only (`scope == "dev"`).
+    #[serde(default)]
+    pub is_dev: bool,
 }
 
 impl VulnerabilityFinding {
@@ -482,6 +485,14 @@ impl VulnerabilityFinding {
 
         if self.is_new {
             score += 5.0;
+        }
+
+        if let Some(ref reach) = self.reachability {
+            match reach.status {
+                ReachabilityStatus::Reachable => score += 25.0,
+                ReachabilityStatus::Unreachable => score = (score - 25.0).max(0.0),
+                ReachabilityStatus::Unknown => {}
+            }
         }
 
         score
@@ -569,6 +580,7 @@ impl Default for VulnerabilityFinding {
             exploit_maturity: ExploitMaturity::Theoretical,
             poc_urls: vec![],
             kev_sources: vec![],
+            is_dev: false,
         }
     }
 }

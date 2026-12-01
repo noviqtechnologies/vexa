@@ -508,6 +508,13 @@ impl LicenseScanner {
                 .or_else(|| lockfile_licenses.get(&key_with_ver).cloned())
                 .or_else(|| lockfile_licenses.get(&pkg.name).cloned())
                 .or_else(|| Self::find_package_json_license(base_dir, &pkg.name))
+                .or_else(|| {
+                    if pkg.ecosystem.eq_ignore_ascii_case("go") {
+                        Self::find_go_mod_cache_license(&pkg.name, &pkg.version)
+                    } else {
+                        None
+                    }
+                })
                 .or_else(|| Self::resolve_fallback_license(&pkg.name, &pkg.ecosystem))
                 .unwrap_or_else(|| "UNKNOWN".to_string());
 
@@ -574,6 +581,344 @@ impl LicenseScanner {
         LicenseAudit { summary, results }
     }
 
+    /// Validates and builds a safe npm registry metadata URL for a package/version.
+    /// Rejects path-traversal, query, or fragment characters.
+    pub fn build_npm_registry_license_url(name: &str, version: &str) -> Option<String> {
+        let valid_name = !name.is_empty()
+            && !name.contains("..")
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | '@'));
+        let valid_ver = !version.is_empty()
+            && !version.contains("..")
+            && version
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'));
+        if !valid_name || !valid_ver {
+            return None;
+        }
+        let encoded_name = if name.starts_with('@') {
+            name.replacen('/', "%2f", 1)
+        } else {
+            name.to_string()
+        };
+        Some(format!(
+            "https://registry.npmjs.org/{}/{}",
+            encoded_name, version
+        ))
+    }
+
+    /// Extracts an SPDX license string from an npm registry version JSON object.
+    pub fn extract_license_from_npm_json(data: &Value) -> Option<String> {
+        if let Some(lic) = data.get("license") {
+            if let Some(s) = lic.as_str() {
+                let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+            if let Some(t) = lic.get("type").and_then(|s| s.as_str()) {
+                let trimmed = t.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+        if let Some(licenses) = data.get("licenses").and_then(|l| l.as_array()) {
+            if let Some(first) = licenses.first() {
+                if let Some(t) = first.get("type").and_then(|s| s.as_str()) {
+                    let trimmed = t.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed.to_string());
+                    }
+                }
+                if let Some(s) = first.as_str() {
+                    let trimmed = s.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed.to_string());
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Resolves missing npm package licenses from local cache (`npm_licenses_v1.json`)
+    /// and, when `offline == false`, from `https://registry.npmjs.org/<pkg>/<ver>` with bounded concurrency.
+    pub async fn fetch_missing_npm_licenses(
+        dep_graph: &DepGraph,
+        project_dir: &Path,
+        offline: bool,
+    ) -> HashMap<String, String> {
+        let base_dir = if project_dir.is_file() {
+            project_dir.parent().unwrap_or(project_dir)
+        } else {
+            project_dir
+        };
+
+        let lockfile_licenses = Self::read_lockfile_licenses(base_dir);
+        let cache_dir = crate::scanner::paths::default_cache_dir();
+        let cache_file = cache_dir.join("npm_licenses_v1.json");
+
+        let mut cache: HashMap<String, String> = fs::read_to_string(&cache_file)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+
+        let mut resolved: HashMap<String, String> = HashMap::new();
+        let mut to_fetch: Vec<(String, String, String)> = Vec::new();
+
+        for pkg in dep_graph.get_all_pkgs() {
+            if !pkg.ecosystem.eq_ignore_ascii_case("npm") {
+                continue;
+            }
+            let key = format!("{}@{}", pkg.name, pkg.version);
+            if lockfile_licenses.contains_key(&key)
+                || lockfile_licenses.contains_key(&pkg.name)
+                || Self::find_package_json_license(base_dir, &pkg.name).is_some()
+                || Self::resolve_fallback_license(&pkg.name, &pkg.ecosystem).is_some()
+            {
+                continue;
+            }
+            if let Some(cached) = cache.get(&key) {
+                resolved.insert(key, cached.clone());
+            } else if !offline {
+                if let Some(url) = Self::build_npm_registry_license_url(&pkg.name, &pkg.version) {
+                    to_fetch.push((key, url, pkg.name.clone()));
+                }
+            }
+        }
+
+        if to_fetch.is_empty() {
+            return resolved;
+        }
+
+        let Ok(client) = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(3))
+            .connect_timeout(std::time::Duration::from_secs(2))
+            .user_agent("vexa-sca/license-resolver")
+            .build()
+        else {
+            return resolved;
+        };
+
+        let mut cache_updated = false;
+        for chunk in to_fetch.chunks(24) {
+            let mut join_set = tokio::task::JoinSet::new();
+            for (key, url, _name) in chunk {
+                let client_cl = client.clone();
+                let key_cl = key.clone();
+                let url_cl = url.clone();
+                join_set.spawn(async move {
+                    let resp = client_cl.get(&url_cl).send().await.ok()?;
+                    if !resp.status().is_success() {
+                        return None;
+                    }
+                    let json: Value = resp.json().await.ok()?;
+                    let lic = Self::extract_license_from_npm_json(&json)?;
+                    Some((key_cl, lic))
+                });
+            }
+            while let Some(res) = join_set.join_next().await {
+                if let Ok(Some((key, lic))) = res {
+                    cache.insert(key.clone(), lic.clone());
+                    resolved.insert(key, lic);
+                    cache_updated = true;
+                }
+            }
+        }
+
+        if cache_updated {
+            let _ = fs::create_dir_all(&cache_dir);
+            if let Ok(serialized) = serde_json::to_string(&cache) {
+                let _ = fs::write(&cache_file, serialized);
+            }
+        }
+
+        resolved
+    }
+
+    /// Validates a PyPI package name and version before building a `https://pypi.org/pypi/...` URL
+    /// to prevent path traversal or SSRF injection.
+    pub fn build_pypi_license_url(name: &str, version: &str) -> Option<String> {
+        let clean_name = name.trim();
+        if clean_name.is_empty()
+            || clean_name.contains("..")
+            || !clean_name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        {
+            return None;
+        }
+        let clean_ver = version.trim();
+        if !clean_ver.is_empty()
+            && clean_ver != "*"
+            && !clean_ver.eq_ignore_ascii_case("unresolved")
+            && !clean_ver.contains("..")
+            && clean_ver
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
+        {
+            Some(format!("https://pypi.org/pypi/{}/{}/json", clean_name, clean_ver))
+        } else {
+            Some(format!("https://pypi.org/pypi/{}/json", clean_name))
+        }
+    }
+
+    /// Extracts an SPDX-friendly license string from a PyPI JSON API response (`info`).
+    pub fn extract_license_from_pypi_json(json: &Value) -> Option<String> {
+        let info = json.get("info")?;
+
+        // 1. Prefer PEP 639 `license_expression` when present
+        if let Some(expr) = info.get("license_expression").and_then(|v| v.as_str()) {
+            let trimmed = expr.trim();
+            if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("unknown") {
+                return Some(trimmed.to_string());
+            }
+        }
+
+        // 2. Check `classifiers` for OSI Approved license classifiers (more structured than free-form `info.license`)
+        if let Some(classifiers) = info.get("classifiers").and_then(|v| v.as_array()) {
+            let mut matched: Vec<&str> = Vec::new();
+            for c in classifiers {
+                if let Some(s) = c.as_str() {
+                    if let Some(rest) = s.strip_prefix("License :: OSI Approved :: ") {
+                        let mapped = match rest.trim() {
+                            "MIT License" => Some("MIT"),
+                            "BSD License" => Some("BSD-3-Clause"),
+                            "Apache Software License" => Some("Apache-2.0"),
+                            "ISC License (ISCL)" => Some("ISC"),
+                            "Mozilla Public License 2.0 (MPL 2.0)" => Some("MPL-2.0"),
+                            "Python Software Foundation License" => Some("PSF-2.0"),
+                            "GNU Lesser General Public License v2 (LGPLv2)" => Some("LGPL-2.1"),
+                            "GNU Lesser General Public License v3 (LGPLv3)" => Some("LGPL-3.0"),
+                            "GNU General Public License v2 (GPLv2)" => Some("GPL-2.0"),
+                            "GNU General Public License v3 (GPLv3)" => Some("GPL-3.0"),
+                            "GNU Affero General Public License v3" => Some("AGPL-3.0"),
+                            "The Unlicense (Unlicense)" => Some("Unlicense"),
+                            "Zope Public License" => Some("ZPL-2.1"),
+                            _ => None,
+                        };
+                        if let Some(m) = mapped {
+                            matched.push(m);
+                        }
+                    }
+                }
+            }
+            if !matched.is_empty() {
+                matched.dedup();
+                return Some(matched.join(" OR "));
+            }
+        }
+
+        // 3. Fallback to `info.license` if short and non-empty
+        if let Some(lic) = info.get("license").and_then(|v| v.as_str()) {
+            let trimmed = lic.trim();
+            if !trimmed.is_empty()
+                && !trimmed.eq_ignore_ascii_case("unknown")
+                && !trimmed.eq_ignore_ascii_case("none")
+                && trimmed.len() <= 80
+                && !trimmed.contains('\n')
+            {
+                return Some(trimmed.to_string());
+            }
+        }
+
+        None
+    }
+
+    /// Resolves missing PyPI package licenses from local cache (`pypi_licenses_v1.json`)
+    /// and, when `offline == false`, from `https://pypi.org/pypi/<pkg>/<ver>/json`.
+    pub async fn fetch_missing_pypi_licenses(
+        dep_graph: &DepGraph,
+        _project_dir: &Path,
+        offline: bool,
+    ) -> HashMap<String, String> {
+        let cache_dir = crate::scanner::paths::default_cache_dir();
+        let cache_file = cache_dir.join("pypi_licenses_v1.json");
+
+        let mut cache: HashMap<String, String> = fs::read_to_string(&cache_file)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+
+        let mut resolved: HashMap<String, String> = HashMap::new();
+        let mut to_fetch: Vec<(String, String, String)> = Vec::new();
+
+        for pkg in dep_graph.get_all_pkgs() {
+            if !pkg.ecosystem.eq_ignore_ascii_case("pypi") {
+                continue;
+            }
+            let key = format!("{}@{}", pkg.name, pkg.version);
+            if Self::resolve_fallback_license(&pkg.name, &pkg.ecosystem).is_some() {
+                continue;
+            }
+            if let Some(cached) = cache.get(&key) {
+                resolved.insert(key, cached.clone());
+            } else if !offline {
+                if let Some(url) = Self::build_pypi_license_url(&pkg.name, &pkg.version) {
+                    to_fetch.push((key, url, pkg.name.clone()));
+                }
+            }
+        }
+
+        if to_fetch.is_empty() {
+            return resolved;
+        }
+
+        let Ok(client) = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(3))
+            .connect_timeout(std::time::Duration::from_secs(2))
+            .user_agent("vexa-sca/license-resolver")
+            .build()
+        else {
+            return resolved;
+        };
+
+        let mut cache_updated = false;
+        for chunk in to_fetch.chunks(24) {
+            let mut join_set = tokio::task::JoinSet::new();
+            for (key, url, name) in chunk {
+                let client_cl = client.clone();
+                let key_cl = key.clone();
+                let url_cl = url.clone();
+                let name_cl = name.clone();
+                join_set.spawn(async move {
+                    let resp = client_cl.get(&url_cl).send().await.ok()?;
+                    let resp = if resp.status().is_success() {
+                        resp
+                    } else {
+                        let fallback_url = Self::build_pypi_license_url(&name_cl, "*")?;
+                        let r2 = client_cl.get(&fallback_url).send().await.ok()?;
+                        if !r2.status().is_success() {
+                            return None;
+                        }
+                        r2
+                    };
+                    let json: Value = resp.json().await.ok()?;
+                    let lic = Self::extract_license_from_pypi_json(&json)?;
+                    Some((key_cl, lic))
+                });
+            }
+            while let Some(res) = join_set.join_next().await {
+                if let Ok(Some((key, lic))) = res {
+                    cache.insert(key.clone(), lic.clone());
+                    resolved.insert(key, lic);
+                    cache_updated = true;
+                }
+            }
+        }
+
+        if cache_updated {
+            let _ = fs::create_dir_all(&cache_dir);
+            if let Ok(serialized) = serde_json::to_string(&cache) {
+                let _ = fs::write(&cache_file, serialized);
+            }
+        }
+
+        resolved
+    }
+
     fn read_lockfile_licenses(project_dir: &Path) -> HashMap<String, String> {
         let mut map = HashMap::new();
         let base_dir = if project_dir.is_file() {
@@ -628,18 +973,27 @@ impl LicenseScanner {
             }
         }
 
-        // 2. Cargo / Rust
+        // 2. Cargo / Rust (root + nested workspaces/subprojects)
+        let mut seen_cargo_dirs = std::collections::HashSet::new();
         let cargo_toml = base_dir.join("Cargo.toml");
         let cargo_lock = base_dir.join("Cargo.lock");
-        if cargo_toml.exists() || cargo_lock.exists() {
-            let cargo_licenses = Self::read_cargo_licenses(base_dir);
-            map.extend(cargo_licenses);
+        if (cargo_toml.exists() || cargo_lock.exists())
+            && seen_cargo_dirs.insert(base_dir.to_path_buf())
+        {
+            map.extend(Self::read_cargo_licenses(base_dir));
         }
 
-        // 3. pnpm / Yarn / node_modules(.pnpm)
+        // 3. pnpm / Yarn / node_modules(.pnpm) / nested Cargo
         for p in crate::parsers::detector::discover_manifests(base_dir, 4) {
             let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
             match fname {
+                "Cargo.lock" | "Cargo.toml" => {
+                    if let Some(dir) = p.parent() {
+                        if seen_cargo_dirs.insert(dir.to_path_buf()) {
+                            map.extend(Self::read_cargo_licenses(dir));
+                        }
+                    }
+                }
                 "pnpm-lock.yaml" | "pnpm-lock.yml" | "yarn.lock" => {
                     if let Some(dir) = p.parent() {
                         Self::read_node_modules_licenses(dir, &mut map);
@@ -853,6 +1207,119 @@ impl LicenseScanner {
         }
     }
 
+    fn detect_license_from_text(content: &str) -> Option<&'static str> {
+        let upper = content.to_uppercase();
+        if upper.contains("APACHE LICENSE") && upper.contains("VERSION 2.0") {
+            Some("Apache-2.0")
+        } else if upper.contains("PERMISSION IS HEREBY GRANTED, FREE OF CHARGE") {
+            Some("MIT")
+        } else if upper.contains("REDISTRIBUTION AND USE IN SOURCE AND BINARY FORMS") {
+            if upper.contains("NEITHER THE NAME OF")
+                || upper.contains("ENDORSE OR PROMOTE PRODUCTS")
+            {
+                Some("BSD-3-Clause")
+            } else {
+                Some("BSD-2-Clause")
+            }
+        } else if upper.contains("PERMISSION TO USE, COPY, MODIFY, AND/OR DISTRIBUTE THIS SOFTWARE")
+        {
+            Some("ISC")
+        } else if upper.contains("MOZILLA PUBLIC LICENSE") {
+            Some("MPL-2.0")
+        } else if upper.contains("GNU LESSER GENERAL PUBLIC LICENSE") {
+            Some("LGPL-3.0-only")
+        } else if upper.contains("GNU GENERAL PUBLIC LICENSE") {
+            Some("GPL-3.0-only")
+        } else {
+            None
+        }
+    }
+
+    fn is_license_filename(name: &str) -> bool {
+        let upper = name.to_uppercase();
+        matches!(
+            upper.as_str(),
+            "LICENSE"
+                | "LICENSE.TXT"
+                | "LICENSE.MD"
+                | "LICENSE.APACHE"
+                | "LICENSE.MIT"
+                | "COPYING"
+                | "COPYING.TXT"
+        )
+    }
+
+    fn encode_go_module_path(module_path: &str) -> String {
+        let mut out = String::with_capacity(module_path.len());
+        for ch in module_path.chars() {
+            if ch.is_ascii_uppercase() {
+                out.push('!');
+                out.push(ch.to_ascii_lowercase());
+            } else {
+                out.push(ch);
+            }
+        }
+        out
+    }
+
+    fn resolve_go_mod_cache_dirs() -> Vec<std::path::PathBuf> {
+        let mut dirs = Vec::new();
+        if let Some(cache) = std::env::var_os("GOMODCACHE") {
+            if !cache.is_empty() {
+                dirs.push(std::path::PathBuf::from(cache));
+            }
+        }
+        if let Some(gopath) = std::env::var_os("GOPATH") {
+            for entry in std::env::split_paths(&gopath) {
+                dirs.push(entry.join("pkg").join("mod"));
+            }
+        }
+        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+            dirs.push(
+                std::path::PathBuf::from(home)
+                    .join("go")
+                    .join("pkg")
+                    .join("mod"),
+            );
+        }
+        dirs
+    }
+
+    fn find_go_mod_cache_license(module_name: &str, version: &str) -> Option<String> {
+        let encoded_mod = Self::encode_go_module_path(module_name);
+        let ver_tag = if version.starts_with('v') {
+            version.to_string()
+        } else {
+            format!("v{}", version)
+        };
+        let folder_name = format!("{}@{}", encoded_mod, ver_tag);
+        let rel_path = folder_name.replace('/', std::path::MAIN_SEPARATOR_STR);
+
+        for cache_root in Self::resolve_go_mod_cache_dirs() {
+            let mod_dir = cache_root.join(&rel_path);
+            if !mod_dir.is_dir() {
+                continue;
+            }
+            if let Ok(entries) = fs::read_dir(&mod_dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_file() {
+                        if let Some(fname) = path.file_name().and_then(|n| n.to_str()) {
+                            if Self::is_license_filename(fname) {
+                                if let Ok(content) = fs::read_to_string(&path) {
+                                    if let Some(lic) = Self::detect_license_from_text(&content) {
+                                        return Some(lic.to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
     fn read_go_vendor_licenses(dir: &Path, map: &mut HashMap<String, String>) {
         let vendor = dir.join("vendor");
         if !vendor.is_dir() {
@@ -864,28 +1331,10 @@ impl LicenseScanner {
             .flatten()
         {
             if entry.file_type().is_file() {
-                let fname = entry.file_name().to_string_lossy().to_uppercase();
-                if fname == "LICENSE" || fname == "LICENSE.TXT" || fname == "LICENSE.MD" {
+                let fname = entry.file_name().to_string_lossy();
+                if Self::is_license_filename(&fname) {
                     if let Ok(content) = fs::read_to_string(entry.path()) {
-                        let upper = content.to_uppercase();
-                        let detected = if upper.contains("APACHE LICENSE")
-                            && upper.contains("VERSION 2.0")
-                        {
-                            Some("Apache-2.0")
-                        } else if upper.contains("PERMISSION IS HEREBY GRANTED, FREE OF CHARGE") {
-                            Some("MIT")
-                        } else if upper
-                            .contains("REDISTRIBUTION AND USE IN SOURCE AND BINARY FORMS")
-                        {
-                            Some("BSD-3-Clause")
-                        } else if upper.contains("MOZILLA PUBLIC LICENSE") {
-                            Some("MPL-2.0")
-                        } else if upper.contains("GNU GENERAL PUBLIC LICENSE") {
-                            Some("GPL-3.0-only")
-                        } else {
-                            None
-                        };
-                        if let Some(lic) = detected {
+                        if let Some(lic) = Self::detect_license_from_text(&content) {
                             if let Some(pkg_dir) = entry.path().parent() {
                                 if let Ok(rel) = pkg_dir.strip_prefix(&vendor) {
                                     let mod_name = rel.to_string_lossy().replace('\\', "/");
@@ -903,9 +1352,13 @@ impl LicenseScanner {
         let mut map = HashMap::new();
         let cargo_toml = base_dir.join("Cargo.toml");
 
-        // Strategy 1: Fast metadata extraction via `cargo metadata --format-version 1`
+        // Strategy 1: Fast metadata extraction via `cargo metadata --format-version 1 --locked --offline`
         let mut cmd = std::process::Command::new("cargo");
-        cmd.arg("metadata").arg("--format-version").arg("1");
+        cmd.arg("metadata")
+            .arg("--format-version")
+            .arg("1")
+            .arg("--locked")
+            .arg("--offline");
         if cargo_toml.exists() {
             cmd.arg("--manifest-path").arg(&cargo_toml);
         } else {
@@ -1069,6 +1522,7 @@ impl LicenseScanner {
                 || lower.starts_with("google.golang.org/")
                 || lower.starts_with("go.opentelemetry.io/")
                 || lower.starts_with("sigs.k8s.io/")
+                || lower.starts_with("github.com/go-openapi/")
                 || lower.starts_with("github.com/go-logr/")
                 || lower.starts_with("github.com/google/renameio")
                 || lower.starts_with("github.com/google/yamlfmt")
@@ -1079,6 +1533,8 @@ impl LicenseScanner {
                 return Some("Apache-2.0".to_string());
             }
             if lower.starts_with("github.com/google/go-cmp")
+                || lower.starts_with("github.com/julienschmidt/httprouter")
+                || lower.starts_with("github.com/jessevdk/go-flags")
                 || lower.starts_with("github.com/google/gopacket")
                 || lower.starts_with("github.com/gopacket/gopacket")
                 || lower.starts_with("github.com/miekg/dns")
@@ -1090,7 +1546,11 @@ impl LicenseScanner {
             {
                 return Some("BSD-3-Clause".to_string());
             }
-            if lower.starts_with("github.com/stretchr/testify")
+            if lower.starts_with("github.com/gin-gonic/")
+                || lower.starts_with("github.com/gin-contrib/")
+                || lower.starts_with("github.com/go-chi/")
+                || lower.starts_with("github.com/mattn/go-sqlite3")
+                || lower.starts_with("github.com/stretchr/testify")
                 || lower.starts_with("github.com/stretchr/objx")
                 || lower.starts_with("go.etcd.io/bbolt")
                 || lower.starts_with("github.com/quic-go/")
@@ -1244,5 +1704,145 @@ mod tests {
 
         let conjunctive_permissive = LicenseScanner::categorize_license("Apache-2.0 AND ISC");
         assert_eq!(conjunctive_permissive.category, LicenseCategory::Permissive);
+    }
+
+    #[test]
+    fn test_go_mod_cache_license_detection_cross_platform() {
+        let temp_cache = std::env::temp_dir().join(format!(
+            "vexa_gomodcache_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        // Simulate Go's !uppercase encoding in GOMODCACHE
+        let mod_dir = temp_cache
+            .join("github.com")
+            .join("!example-!org")
+            .join("custompkg@v1.2.3");
+        fs::create_dir_all(&mod_dir).unwrap();
+        fs::write(
+            mod_dir.join("LICENSE"),
+            "Permission is hereby granted, free of charge, to any person obtaining a copy...",
+        )
+        .unwrap();
+
+        let encoded = LicenseScanner::encode_go_module_path("github.com/Example-Org/custompkg");
+        assert_eq!(encoded, "github.com/!example-!org/custompkg");
+
+        let lic_path = mod_dir.join("LICENSE");
+        let content = fs::read_to_string(&lic_path).unwrap();
+        assert_eq!(LicenseScanner::detect_license_from_text(&content), Some("MIT"));
+
+        let _ = fs::remove_dir_all(&temp_cache);
+    }
+
+    #[test]
+    fn test_npm_registry_url_validation_and_license_extraction() {
+        assert_eq!(
+            LicenseScanner::build_npm_registry_license_url("@babel/core", "7.29.6").as_deref(),
+            Some("https://registry.npmjs.org/@babel%2fcore/7.29.6")
+        );
+        assert_eq!(
+            LicenseScanner::build_npm_registry_license_url("lodash", "4.17.21").as_deref(),
+            Some("https://registry.npmjs.org/lodash/4.17.21")
+        );
+        assert!(LicenseScanner::build_npm_registry_license_url("../evil", "1.0.0").is_none());
+        assert!(LicenseScanner::build_npm_registry_license_url("lodash?foo=1", "1.0.0").is_none());
+
+        let v1: Value = serde_json::json!({ "name": "lodash", "license": "MIT" });
+        assert_eq!(
+            LicenseScanner::extract_license_from_npm_json(&v1).as_deref(),
+            Some("MIT")
+        );
+        let v2: Value = serde_json::json!({ "licenses": [{ "type": "ISC" }] });
+        assert_eq!(
+            LicenseScanner::extract_license_from_npm_json(&v2).as_deref(),
+            Some("ISC")
+        );
+    }
+
+    #[test]
+    fn test_pypi_registry_url_validation_and_license_extraction() {
+        assert_eq!(
+            LicenseScanner::build_pypi_license_url("django", "4.2").as_deref(),
+            Some("https://pypi.org/pypi/django/4.2/json")
+        );
+        assert_eq!(
+            LicenseScanner::build_pypi_license_url("requests", "*").as_deref(),
+            Some("https://pypi.org/pypi/requests/json")
+        );
+        assert!(LicenseScanner::build_pypi_license_url("../evil", "1.0.0").is_none());
+        assert!(LicenseScanner::build_pypi_license_url("django?foo=1", "4.2").is_none());
+
+        let pep639: Value = serde_json::json!({
+            "info": { "license_expression": "BSD-3-Clause" }
+        });
+        assert_eq!(
+            LicenseScanner::extract_license_from_pypi_json(&pep639).as_deref(),
+            Some("BSD-3-Clause")
+        );
+
+        let classifier: Value = serde_json::json!({
+            "info": {
+                "license": "",
+                "classifiers": [
+                    "License :: OSI Approved :: MIT License",
+                    "Programming Language :: Python :: 3"
+                ]
+            }
+        });
+        assert_eq!(
+            LicenseScanner::extract_license_from_pypi_json(&classifier).as_deref(),
+            Some("MIT")
+        );
+
+        let fallback_lic: Value = serde_json::json!({
+            "info": { "license": "Apache-2.0", "classifiers": [] }
+        });
+        assert_eq!(
+            LicenseScanner::extract_license_from_pypi_json(&fallback_lic).as_deref(),
+            Some("Apache-2.0")
+        );
+    }
+
+    #[test]
+    fn test_nested_cargo_workspace_license_collection() {
+        let dir = std::env::temp_dir().join(format!(
+            "vexa_nested_cargo_lic_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let sub = dir.join("sub-crate");
+        std::fs::create_dir_all(sub.join("src")).unwrap();
+        std::fs::write(
+            sub.join("Cargo.toml"),
+            r#"[package]
+name = "nested-demo"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+"#,
+        )
+        .unwrap();
+        std::fs::write(sub.join("src/lib.rs"), "pub fn ok() {}\n").unwrap();
+        std::fs::write(
+            sub.join("Cargo.lock"),
+            r#"[[package]]
+name = "nested-demo"
+version = "0.1.0"
+"#,
+        )
+        .unwrap();
+
+        let map = LicenseScanner::read_lockfile_licenses(&dir);
+        assert_eq!(
+            map.get("nested-demo@0.1.0").map(|s| s.as_str()),
+            Some("Apache-2.0")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

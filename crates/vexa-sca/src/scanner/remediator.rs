@@ -8,6 +8,13 @@ impl Remediator {
     pub fn generate_remediation(
         vulnerabilities: &[VulnerabilityFinding],
     ) -> Vec<RemediationAction> {
+        Self::generate_remediation_for_manager(vulnerabilities, None)
+    }
+
+    pub fn generate_remediation_for_manager(
+        vulnerabilities: &[VulnerabilityFinding],
+        pkg_manager: Option<&str>,
+    ) -> Vec<RemediationAction> {
         let mut by_pkg: HashMap<String, Vec<&VulnerabilityFinding>> = HashMap::new();
         for v in vulnerabilities {
             by_pkg.entry(v.pkg_id.clone()).or_default().push(v);
@@ -34,16 +41,17 @@ impl Remediator {
 
             // Find valid upgrades greater than current
             let mut valid_upgrades: Vec<String> = candidate_fixes
-                .into_iter()
+                .iter()
                 .filter(|fix| {
                     if let (Some(cur), Some(candidate)) =
                         (&current_semver, clean_or_coerce_version(fix))
                     {
                         candidate > *cur
                     } else {
-                        false
+                        current_semver.is_none() && clean_or_coerce_version(fix).is_some()
                     }
                 })
+                .cloned()
                 .collect();
 
             valid_upgrades.sort_by(|a, b| {
@@ -153,10 +161,24 @@ impl Remediator {
                                 "{}Upgrade direct dependency \"{}\" from {} to {} in requirements.txt or pyproject.toml.",
                                 bump_warning, sample.package, current_version, target
                             ),
-                            _ => format!(
-                                "{}Upgrade direct dependency \"{}\" from {} to {} via 'npm install {}@{}'.",
-                                bump_warning, sample.package, current_version, target, sample.package, target
+                            "Maven" => format!(
+                                "{}Upgrade direct dependency \"{}\" from {} to {} in pom.xml (or gradle.lockfile).",
+                                bump_warning, sample.package, current_version, target
                             ),
+                            _ => match pkg_manager {
+                                Some("yarn") => format!(
+                                    "{}Upgrade direct dependency \"{}\" from {} to {} via 'yarn up {}@{}'.",
+                                    bump_warning, sample.package, current_version, target, sample.package, target
+                                ),
+                                Some("pnpm") => format!(
+                                    "{}Upgrade direct dependency \"{}\" from {} to {} via 'pnpm update {}@{}'.",
+                                    bump_warning, sample.package, current_version, target, sample.package, target
+                                ),
+                                _ => format!(
+                                    "{}Upgrade direct dependency \"{}\" from {} to {} via 'npm install {}@{}'.",
+                                    bump_warning, sample.package, current_version, target, sample.package, target
+                                ),
+                            },
                         };
                         let act = if is_major_bump {
                             "UPGRADE_DIRECT_MAJOR".to_string()
@@ -179,23 +201,42 @@ impl Remediator {
                             introducers.into_iter().collect::<Vec<_>>().join(", ")
                         };
 
+                        let trans_bump_warning = if is_major_bump {
+                            "[MAJOR UPGRADE WARNING - Breaking change risk; review release notes before applying] "
+                        } else {
+                            ""
+                        };
                         let trans_msg = match sample.ecosystem.as_str() {
                             "crates.io" => format!(
-                                "Transitive vulnerability introduced by {}. Update via 'cargo update -p {} --precise {}' or specify in [patch.crates-io].",
-                                introducer_list, sample.package, target
+                                "{}Transitive vulnerability introduced by {}. Update via 'cargo update -p {} --precise {}' or specify in [patch.crates-io].",
+                                trans_bump_warning, introducer_list, sample.package, target
                             ),
                             "Go" => format!(
-                                "Transitive vulnerability introduced by {}. Update via 'go get {}@{}' in go.mod.",
-                                introducer_list, sample.package, go_target
+                                "{}Transitive vulnerability introduced by {}. Update via 'go get {}@{}' in go.mod.",
+                                trans_bump_warning, introducer_list, sample.package, go_target
                             ),
                             "PyPI" => format!(
-                                "Transitive vulnerability introduced by {}. Pin {}=={} in requirements or lockfile.",
-                                introducer_list, sample.package, target
+                                "{}Transitive vulnerability introduced by {}. Pin {}=={} in requirements or lockfile.",
+                                trans_bump_warning, introducer_list, sample.package, target
                             ),
-                            _ => format!(
-                                "Transitive vulnerability introduced by {}. Run 'npm audit fix' (or 'npm update {}') or configure override \"{}\": \"{}\".",
-                                introducer_list, sample.package, sample.package, target
+                            "Maven" => format!(
+                                "{}Transitive vulnerability introduced by {}. Override or exclude \"{}\" and pin version {} in pom.xml <dependencyManagement>.",
+                                trans_bump_warning, introducer_list, sample.package, target
                             ),
+                            _ => match pkg_manager {
+                                Some("yarn") => format!(
+                                    "{}Transitive vulnerability introduced by {}. Run 'yarn up -R {}@{}' or configure \"resolutions\": {{\"{}\": \"{}\"}} in package.json.",
+                                    trans_bump_warning, introducer_list, sample.package, target, sample.package, target
+                                ),
+                                Some("pnpm") => format!(
+                                    "{}Transitive vulnerability introduced by {}. Run 'pnpm update {}@{}' or configure \"pnpm\": {{\"overrides\": {{\"{}\": \"{}\"}}}} in package.json.",
+                                    trans_bump_warning, introducer_list, sample.package, target, sample.package, target
+                                ),
+                                _ => format!(
+                                    "{}Transitive vulnerability introduced by {}. Run 'npm audit fix' (or 'npm update {}') or configure override \"{}\": \"{}\".",
+                                    trans_bump_warning, introducer_list, sample.package, sample.package, target
+                                ),
+                            },
                         };
 
                         ("UPGRADE_TRANSITIVE".to_string(), trans_msg)
@@ -331,5 +372,63 @@ mod tests {
         // Must choose same-major 1.0.5 instead of jumping to 2.0.0!
         assert_eq!(rem.target_version.as_deref(), Some("1.0.5"));
         assert_eq!(rem.action_type, "UPGRADE_DIRECT");
+    }
+
+    #[test]
+    fn test_remediator_maven_uses_pom_advice_not_npm() {
+        let vuln = VulnerabilityFinding {
+            id: "GHSA-qwq9-8rpf-8mp7".to_string(),
+            title: "Weak Password Requirements".to_string(),
+            package: "com.unboundid:unboundid-ldapsdk".to_string(),
+            version: "3.1.1".to_string(),
+            ecosystem: "Maven".to_string(),
+            pkg_id: "Maven/com.unboundid:unboundid-ldapsdk@3.1.1".to_string(),
+            severity: SeverityInfo {
+                level: SeverityLevel::Critical,
+                score: 9.8,
+                vector: None,
+            },
+            fixed_in: vec!["4.0.5".to_string()],
+            is_transitive: false,
+            ..Default::default()
+        };
+
+        let remediations = Remediator::generate_remediation(&[vuln]);
+        assert_eq!(remediations.len(), 1);
+        assert!(!remediations[0].advice.contains("npm install"));
+        assert!(remediations[0].advice.contains("pom.xml"));
+    }
+
+    #[test]
+    fn test_remediator_yarn_uses_resolutions_and_warns_on_transitive_major_bump() {
+        let vuln = VulnerabilityFinding {
+            id: "GHSA-test-yarn".to_string(),
+            title: "ReDoS".to_string(),
+            package: "glob".to_string(),
+            version: "10.5.0".to_string(),
+            ecosystem: "npm".to_string(),
+            pkg_id: "npm:glob@10.5.0".to_string(),
+            severity: SeverityInfo {
+                level: SeverityLevel::Medium,
+                score: 4.8,
+                vector: None,
+            },
+            fixed_in: vec!["14.0.6".to_string()],
+            is_transitive: true,
+            paths: vec![vec![
+                "mongo-express@1.1.0-rc-4".to_string(),
+                "mocha@11.7.6".to_string(),
+                "glob@10.5.0".to_string(),
+            ]],
+            ..Default::default()
+        };
+
+        let remediations = Remediator::generate_remediation_for_manager(&[vuln], Some("yarn"));
+        assert_eq!(remediations.len(), 1);
+        let advice = &remediations[0].advice;
+        assert!(advice.contains("yarn up -R glob@14.0.6"));
+        assert!(advice.contains("\"resolutions\""));
+        assert!(advice.contains("MAJOR UPGRADE WARNING"));
+        assert!(!advice.contains("npm audit fix"));
     }
 }
