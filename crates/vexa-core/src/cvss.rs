@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
+use std::str::FromStr;
 
 /// Official FIRST.org CVSS v3.1 Roundup function (rounds up to 1 decimal place).
 fn cvss_roundup(val: f64) -> f64 {
@@ -127,99 +127,33 @@ pub fn parse_cvss_v3_vector(vector: &str) -> Option<f64> {
     Some(cvss_roundup(raw))
 }
 
-/// Calculates the CVSS v4.0 Base Score from a `CVSS:4.0/...` vector string.
+/// Calculates the exact FIRST.org CVSS v4.0 Base/Threat/Environmental Score from a
+/// `CVSS:4.0/...` vector string using the official MacroVector (`EQ1`–`EQ6`) lookup table
+/// and severity-distance interpolation via the RustSec `cvss` crate.
 pub fn parse_cvss_v4_vector(vector: &str) -> Option<f64> {
     let v = vector.trim();
     if !v.starts_with("CVSS:4.0/") {
         return None;
     }
-    let mut metrics: HashMap<&str, &str> = HashMap::new();
-    for part in v.split('/').skip(1) {
-        if let Some((k, val)) = part.split_once(':') {
-            metrics.insert(k, val);
-        }
-    }
-    let av = *metrics.get("AV")?;
-    let ac = *metrics.get("AC")?;
-    let at = *metrics.get("AT")?;
-    let pr = *metrics.get("PR")?;
-    let ui = *metrics.get("UI")?;
-    let vc = *metrics.get("VC")?;
-    let vi = *metrics.get("VI")?;
-    let va = *metrics.get("VA")?;
-    let sc = *metrics.get("SC")?;
-    let si = *metrics.get("SI")?;
-    let sa = *metrics.get("SA")?;
-
-    if vc == "N" && vi == "N" && va == "N" && sc == "N" && si == "N" && sa == "N" {
-        return Some(0.0);
-    }
-
-    let eq1 = if av == "N" && pr == "N" && ui == "N" {
-        0
-    } else if (av == "N" || pr == "N" || ui == "N") && av != "P" {
-        1
-    } else {
-        2
-    };
-    let eq2 = if ac == "L" && at == "N" { 0 } else { 1 };
-    let eq3 = if vc == "H" && vi == "H" {
-        0
-    } else if vc == "H" || vi == "H" || va == "H" {
-        1
-    } else {
-        2
-    };
-    let eq4 = if sc == "H" || si == "H" || sa == "H" {
-        1
-    } else {
-        2
-    };
-
-    let base_eq3_eq4 = match (eq3, eq4) {
-        (0, 1) => 9.8,
-        (0, 2) => 9.3,
-        (1, 1) => 8.8,
-        (1, 2) => 7.8,
-        (2, 1) => 6.8,
-        _ => 5.3,
-    };
-
-    let eq1_penalty = match eq1 {
-        0 => 0.0,
-        1 => 1.1,
-        _ => 2.4,
-    };
-    let eq2_penalty = if eq2 == 0 { 0.0 } else { 0.9 };
-
-    let mut sub_penalty = 0.0;
-    if av == "A" {
-        sub_penalty += 0.2;
-    } else if av == "L" {
-        sub_penalty += 0.4;
-    } else if av == "P" {
-        sub_penalty += 0.8;
-    }
-    if pr == "L" {
-        sub_penalty += 0.2;
-    } else if pr == "H" {
-        sub_penalty += 0.5;
-    }
-    if ui == "P" {
-        sub_penalty += 0.2;
-    } else if ui == "A" {
-        sub_penalty += 0.4;
-    }
-    if va != "H" {
-        sub_penalty += 0.2;
-    }
-
-    let score: f64 =
-        (base_eq3_eq4 - eq1_penalty - eq2_penalty - (sub_penalty * 0.5f64)).clamp(0.1f64, 10.0f64);
-    Some(((score * 10.0).round()) / 10.0)
+    let parsed = cvss::v4::Vector::from_str(v).ok()?;
+    let score = parsed.score().value();
+    Some((score * 10.0).round() / 10.0)
 }
 
-/// Parses either a numeric CVSS score string (`"7.5"`) or a CVSS v3.x / v4.0 vector string.
+/// Calculates the exact FIRST.org CVSS v2.0 Base Score from a v2 vector string
+/// (e.g. `AV:N/AC:L/Au:N/C:P/I:P/A:P` or `CVSS:2.0/...`).
+pub fn parse_cvss_v2_vector(vector: &str) -> Option<f64> {
+    let v = vector.trim();
+    let normalized = v.strip_prefix("CVSS:2.0/").unwrap_or(v);
+    if !normalized.starts_with("AV:") {
+        return None;
+    }
+    let parsed = cvss::v2::Vector::from_str(normalized).ok()?;
+    let score = parsed.score().value();
+    Some((score * 10.0).round() / 10.0)
+}
+
+/// Parses either a numeric CVSS score string (`"7.5"`) or a CVSS v2.0 / v3.x / v4.0 vector string.
 pub fn parse_cvss_score(raw: &str) -> Option<f64> {
     let s = raw.trim();
     if let Ok(num) = s.parse::<f64>() {
@@ -232,6 +166,9 @@ pub fn parse_cvss_score(raw: &str) -> Option<f64> {
     }
     if s.starts_with("CVSS:4.") {
         return parse_cvss_v4_vector(s);
+    }
+    if s.starts_with("CVSS:2.0/") || s.starts_with("AV:") {
+        return parse_cvss_v2_vector(s);
     }
     None
 }
@@ -310,10 +247,39 @@ mod tests {
             Some(9.8)
         );
         assert_eq!(severity_from_cvss_score(9.8), "CRITICAL");
-        let v4 =
+        // Official FIRST.org CVSS v4.0 reference vectors:
+        // Network, Low, None, None, None, VC:H/VI:H/VA:H, SC:N/SI:N/SA:N => 9.3
+        assert_eq!(
+            parse_cvss_v4_vector("CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"),
+            Some(9.3)
+        );
+        // Maximum severity (vulnerable + subsequent system all High) => 10.0
+        assert_eq!(
+            parse_cvss_v4_vector("CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:H/SI:H/SA:H"),
+            Some(10.0)
+        );
+        // Zero impact => 0.0
+        assert_eq!(
+            parse_cvss_v4_vector("CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:N/SC:N/SI:N/SA:N"),
+            Some(0.0)
+        );
+        // Local, Low, None, Low, None, VC:H/VI:H/VA:H/SC:N/SI:N/SA:N => 8.5
+        assert_eq!(
+            parse_cvss_v4_vector("CVSS:4.0/AV:L/AC:L/AT:N/PR:L/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"),
+            Some(8.5)
+        );
+        // Threat metric adjustment (E:U lowers score vs base 9.3)
+        let base =
             parse_cvss_v4_vector("CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N")
-                .expect("valid v4 vector");
-        assert!(v4 >= 9.0);
+                .unwrap();
+        let unexploited = parse_cvss_v4_vector(
+            "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N/E:U",
+        )
+        .unwrap();
+        assert!(unexploited < base);
+
+        // CVSS v2.0 vector support
+        assert_eq!(parse_cvss_score("AV:N/AC:L/Au:N/C:P/I:P/A:P"), Some(7.5));
         assert_eq!(parse_cvss_score("not-a-score"), None);
     }
 }

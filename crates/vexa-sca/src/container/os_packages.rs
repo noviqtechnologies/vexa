@@ -61,6 +61,134 @@ impl OsPackageDetector {
         }
     }
 
+    /// Resolves the canonical OSV distro ecosystem for APK-based containers
+    /// (Chainguard, Wolfi, or versioned Alpine like `Alpine:v3.20` for accurate backport matching).
+    pub fn osv_ecosystem_for_apk(os_info: &OsInfo) -> String {
+        match os_info.id.as_str() {
+            "wolfi" => "Wolfi".to_string(),
+            "chainguard" => "Chainguard".to_string(),
+            "alpine" => {
+                let mut parts = os_info.version_id.split('.');
+                if let (Some(maj), Some(min)) = (parts.next(), parts.next()) {
+                    if maj.bytes().all(|b| b.is_ascii_digit())
+                        && min.bytes().all(|b| b.is_ascii_digit())
+                    {
+                        return format!("Alpine:v{maj}.{min}");
+                    }
+                }
+                "Alpine".to_string()
+            }
+            _ => "Alpine".to_string(),
+        }
+    }
+
+    /// Resolves the canonical OSV distro ecosystem for RPM-based containers
+    /// (RHEL, Rocky Linux, AlmaLinux, Fedora, Amazon Linux, Oracle Linux, SUSE).
+    pub fn osv_ecosystem_for_rpm(os_info: &OsInfo) -> String {
+        let major = os_info
+            .version_id
+            .split('.')
+            .next()
+            .filter(|m| !m.is_empty() && m.bytes().all(|b| b.is_ascii_digit()));
+        match os_info.id.as_str() {
+            "rhel" | "redhat" => match major {
+                Some(m) => format!("Red Hat:enterprise_linux:{m}"),
+                None => "Red Hat".to_string(),
+            },
+            "almalinux" => match major {
+                Some(m) => format!("AlmaLinux:{m}"),
+                None => "AlmaLinux".to_string(),
+            },
+            "rocky" => match major {
+                Some(m) => format!("Rocky Linux:{m}"),
+                None => "Rocky Linux".to_string(),
+            },
+            "fedora" => "Fedora".to_string(),
+            "amzn" => "Amazon Linux".to_string(),
+            "ol" | "oracle" => "Oracle Linux".to_string(),
+            "sles" | "opensuse" | "opensuse-leap" => "SUSE".to_string(),
+            _ => "Red Hat".to_string(),
+        }
+    }
+
+    /// Parses Alpine / Wolfi / Chainguard `/lib/apk/db/installed` with OS-aware OSV ecosystem.
+    pub fn parse_apk_installed_for_os(content: &str, os_info: &OsInfo) -> Vec<OsPackage> {
+        let eco = Self::osv_ecosystem_for_apk(os_info);
+        let mut pkgs = Self::parse_alpine_installed(content);
+        for p in &mut pkgs {
+            p.ecosystem = eco.clone();
+        }
+        pkgs
+    }
+
+    /// Parses RPM package inventories (`name\tversion[\tarch[\tlicense]]` or `rpm -qa` NVR lines
+    /// like `openssl-3.0.7-27.el9.x86_64`) into `OsPackage` entries with versioned OSV ecosystems.
+    pub fn parse_rpm_manifest(content: &str, os_info: &OsInfo) -> Vec<OsPackage> {
+        let ecosystem = Self::osv_ecosystem_for_rpm(os_info);
+        let mut packages = Vec::new();
+        for raw in content.lines() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if line.contains('\t') {
+                let cols: Vec<&str> = line.split('\t').collect();
+                if cols.len() >= 2 && !cols[0].is_empty() && !cols[1].is_empty() {
+                    let name = cols[0].trim().to_string();
+                    let version = cols[1].trim().to_string();
+                    let arch = cols
+                        .get(2)
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    let lic = cols
+                        .get(3)
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .or_else(|| Self::get_standard_linux_license(&name).map(str::to_string));
+                    packages.push(OsPackage {
+                        name,
+                        version,
+                        architecture: arch,
+                        license: lic,
+                        ecosystem: ecosystem.clone(),
+                    });
+                }
+                continue;
+            }
+            // Standard `rpm -qa` NVR(.arch) format: <name>-<ver>-<rel>[.<arch>]
+            let (nvr, arch) = if let Some((left, maybe_arch)) = line.rsplit_once('.') {
+                if matches!(
+                    maybe_arch,
+                    "x86_64" | "aarch64" | "noarch" | "i686" | "ppc64le" | "s390x"
+                ) {
+                    (left, Some(maybe_arch.to_string()))
+                } else {
+                    (line, None)
+                }
+            } else {
+                (line, None)
+            };
+            let parts: Vec<&str> = nvr.rsplitn(3, '-').collect();
+            if parts.len() == 3 {
+                let rel = parts[0];
+                let ver = parts[1];
+                let name = parts[2].to_string();
+                let version = format!("{ver}-{rel}");
+                let lic = Self::get_standard_linux_license(&name).map(str::to_string);
+                packages.push(OsPackage {
+                    name,
+                    version,
+                    architecture: arch,
+                    license: lic,
+                    ecosystem: ecosystem.clone(),
+                });
+            }
+        }
+        packages
+    }
+
     /// Parses Alpine Linux /lib/apk/db/installed
     pub fn parse_alpine_installed(content: &str) -> Vec<OsPackage> {
         let mut packages = Vec::new();
@@ -760,6 +888,7 @@ impl OsPackageDetector {
         let mut os_release_content = None;
         let mut apk_content = None;
         let mut dpkg_content = None;
+        let mut rpm_manifest_content = None;
 
         let entries = archive
             .entries()
@@ -788,6 +917,13 @@ impl OsPackageDetector {
                 let mut buf = String::new();
                 let _ = entry.read_to_string(&mut buf);
                 dpkg_content = Some(buf);
+            } else if (path.ends_with("var/lib/rpm/manifest")
+                || path.ends_with("usr/lib/sysimage/rpm/manifest"))
+                && rpm_manifest_content.is_none()
+            {
+                let mut buf = String::new();
+                let _ = entry.read_to_string(&mut buf);
+                rpm_manifest_content = Some(buf);
             }
         }
 
@@ -798,7 +934,8 @@ impl OsPackageDetector {
         };
 
         if let Some(apk) = apk_content {
-            return Ok((os_info, Self::parse_alpine_installed(&apk)));
+            let pkgs = Self::parse_apk_installed_for_os(&apk, &os_info);
+            return Ok((os_info, pkgs));
         }
 
         if let Some(dpkg) = dpkg_content {
@@ -806,6 +943,11 @@ impl OsPackageDetector {
                 os_info.clone(),
                 Self::parse_debian_status(&dpkg, &os_info.id, Some(&os_info.version_id)),
             ));
+        }
+
+        if let Some(rpm) = rpm_manifest_content {
+            let pkgs = Self::parse_rpm_manifest(&rpm, &os_info);
+            return Ok((os_info, pkgs));
         }
 
         Ok((os_info, Vec::new()))
@@ -895,5 +1037,42 @@ Version: 7.74.0-1.3+deb11u11
         assert_eq!(pkgs[0].version, "3.0.11-1~deb12u2");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_wolfi_chainguard_versioned_alpine_and_rpm_ecosystems() {
+        let wolfi = OsInfo {
+            name: "Wolfi".to_string(),
+            version_id: "20230201".to_string(),
+            id: "wolfi".to_string(),
+        };
+        let apk = "P:openssl\nV:3.3.1-r0\nA:x86_64\nL:Apache-2.0\n\n";
+        let wolfi_pkgs = OsPackageDetector::parse_apk_installed_for_os(apk, &wolfi);
+        assert_eq!(wolfi_pkgs.len(), 1);
+        assert_eq!(wolfi_pkgs[0].ecosystem, "Wolfi");
+
+        let alpine_320 = OsInfo {
+            name: "Alpine Linux".to_string(),
+            version_id: "3.20.2".to_string(),
+            id: "alpine".to_string(),
+        };
+        assert_eq!(
+            OsPackageDetector::osv_ecosystem_for_apk(&alpine_320),
+            "Alpine:v3.20"
+        );
+
+        let rhel9 = OsInfo {
+            name: "Red Hat Enterprise Linux".to_string(),
+            version_id: "9.4".to_string(),
+            id: "rhel".to_string(),
+        };
+        let rpm_list = "openssl-3.0.7-27.el9.x86_64\ncurl\t7.76.1-29.el9\tx86_64\tMIT\n";
+        let rpm_pkgs = OsPackageDetector::parse_rpm_manifest(rpm_list, &rhel9);
+        assert_eq!(rpm_pkgs.len(), 2);
+        assert_eq!(rpm_pkgs[0].name, "openssl");
+        assert_eq!(rpm_pkgs[0].version, "3.0.7-27.el9");
+        assert_eq!(rpm_pkgs[0].ecosystem, "Red Hat:enterprise_linux:9");
+        assert_eq!(rpm_pkgs[1].name, "curl");
+        assert_eq!(rpm_pkgs[1].ecosystem, "Red Hat:enterprise_linux:9");
     }
 }

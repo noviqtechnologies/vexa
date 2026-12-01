@@ -1,6 +1,7 @@
 #![deny(unsafe_code)]
 
 pub mod approval;
+pub mod egress_intel;
 pub mod evaluator;
 pub mod taint_dag;
 pub mod trust_store;

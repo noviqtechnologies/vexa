@@ -6,12 +6,16 @@
 //! reachability using one authoritative engine.
 
 pub mod ai_bom;
+pub mod ai_taxonomy;
+pub mod ai_threat_feed;
 pub mod ast_context;
 pub mod cvss;
 pub mod entropy;
 pub mod fs_guard;
+pub mod go_ast;
 pub mod js_ast;
 pub mod malware;
+pub mod model_policy;
 pub mod py_ast;
 pub mod python_lock;
 pub mod secret_engine;

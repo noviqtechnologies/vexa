@@ -413,6 +413,9 @@ pub struct VulnerabilityFinding {
     pub exploit_maturity: ExploitMaturity,
     #[serde(default)]
     pub poc_urls: Vec<String>,
+    /// Provenance of the KEV match (`CISA-KEV`, `ENISA-EUVD`, `CUSTOM-KEV`); empty when not in any KEV catalog.
+    #[serde(default)]
+    pub kev_sources: Vec<String>,
 }
 
 impl VulnerabilityFinding {
@@ -565,6 +568,7 @@ impl Default for VulnerabilityFinding {
             cvss_vector: None,
             exploit_maturity: ExploitMaturity::Theoretical,
             poc_urls: vec![],
+            kev_sources: vec![],
         }
     }
 }

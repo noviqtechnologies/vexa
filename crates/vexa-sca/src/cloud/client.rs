@@ -65,6 +65,15 @@ pub struct FactModelItem {
     pub rule_id: String,
     pub severity: String,
     pub signal_name: String,
+    /// Inferred open-weight license identifier (e.g. `Meta-Llama-Community`, `Apache-2.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_license: Option<String>,
+    /// `permissive` | `restricted_commercial` | `non_commercial` | `unknown`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_license_tier: Option<String>,
+    /// `false` when the model reference is a mutable tag (`:latest`, `@main`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance_pinned: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,6 +104,15 @@ pub struct FactCodeFindingItem {
     pub matched_sink: Option<String>,
     #[serde(default)]
     pub remediation: Option<String>,
+    /// OWASP LLM Top 10 (2025) mapping for AI/supply-chain rules (from `vexa_core::ai_taxonomy`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owasp_llm: Option<String>,
+    /// OWASP Top 10 for Agentic Applications mapping.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owasp_agentic: Option<String>,
+    /// MITRE ATLAS technique IDs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mitre_atlas: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -115,6 +133,21 @@ pub struct FactPackageItem {
     pub scope: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
+    /// `deps.dev` deprecation flag (`None` = not assessed / offline).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_deprecated: Option<bool>,
+    /// SLSA / Sigstore provenance attestation present (`None` = not assessed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_slsa_provenance: Option<bool>,
+    /// OpenSSF Scorecard overall score 0.0–10.0 (`None` = unavailable).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scorecard_overall: Option<f64>,
+    /// OpenSSF Scorecard `Maintained` check score 0–10.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scorecard_maintained: Option<i32>,
+    /// `healthy` | `caution` | `high_risk`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health_risk: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -140,6 +173,24 @@ pub struct FactFindingItem {
     pub scope: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub propagation_path: Vec<String>,
+    /// Full CVSS vector (v2.0 / v3.x / v4.0); v4.0 vectors can exceed 150 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cvss_vector: Option<String>,
+    /// KEV provenance: `CISA-KEV`, `ENISA-EUVD`, `CUSTOM-KEV`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kev_sources: Vec<String>,
+    /// `verified` (Exploit-DB / Metasploit / Nuclei / Packet Storm) or `unverified` (generic GitHub PoC).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exploit_confidence: Option<String>,
+    /// CISA SSVC v2.1 decision: `Act` | `Attend` | `Track*` | `Track`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssvc_decision: Option<String>,
+    /// Canonical SSVC vector, e.g. `SSVCv2/E:A/A:Y/T:T/D:Act`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssvc_vector: Option<String>,
+    /// Reachability reason code (e.g. `ANALYSIS_COMPLETE_NO_USAGE`); required by the cloud to emit OpenVEX `not_affected`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reachability_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -163,6 +214,19 @@ pub struct GitContext {
 pub struct CloudClient;
 
 impl CloudClient {
+    /// Resolves OWASP LLM (2025), OWASP Agentic, and MITRE ATLAS tags for a rule from the shared
+    /// `vexa_core::ai_taxonomy` (single source of truth; never hardcoded per-surface).
+    fn taxonomy_for_rule(rule_id: &str) -> (Option<String>, Option<String>, Vec<String>) {
+        match vexa_core::ai_taxonomy::map_rule_id(rule_id) {
+            Some(t) => (
+                t.owasp_llm.map(str::to_string),
+                t.owasp_agentic.map(str::to_string),
+                t.mitre_atlas.iter().map(|s| s.to_string()).collect(),
+            ),
+            None => (None, None, Vec::new()),
+        }
+    }
+
     /// Extract zero-code facts payload from a ScanResult and DepGraph (.vexa.facts.json specification)
     pub fn extract_facts(dep_graph: &DepGraph, result: &ScanResult) -> VexaFactsPayload {
         let pkgs = dep_graph.get_all_pkgs();
@@ -176,6 +240,25 @@ impl CloudClient {
 
         let mut direct_count = 0;
         let mut fact_pkgs = Vec::new();
+
+        // Index `deps.dev` / OpenSSF Scorecard reports so package health is only reported when truly assessed.
+        let health_index: std::collections::HashMap<
+            (String, String, String),
+            &crate::supply_chain::package_health::PackageHealthReport,
+        > = result
+            .package_health
+            .iter()
+            .map(|h| {
+                (
+                    (
+                        h.ecosystem.to_ascii_lowercase(),
+                        h.package.clone(),
+                        h.version.clone(),
+                    ),
+                    h,
+                )
+            })
+            .collect();
 
         for pkg in &pkgs {
             let is_root = pkg.name == dep_graph.root_pkg.name;
@@ -210,6 +293,11 @@ impl CloudClient {
                 "prod".to_string()
             };
 
+            let health = health_index.get(&(
+                pkg.ecosystem.to_ascii_lowercase(),
+                pkg.name.clone(),
+                pkg.version.clone(),
+            ));
             fact_pkgs.push(FactPackageItem {
                 name: pkg.name.clone(),
                 version: pkg.version.clone(),
@@ -217,6 +305,24 @@ impl CloudClient {
                 is_direct,
                 scope,
                 license: None,
+                is_deprecated: health.map(|h| h.is_deprecated),
+                has_slsa_provenance: health.map(|h| h.has_slsa_provenance),
+                scorecard_overall: health.and_then(|h| h.scorecard_overall),
+                scorecard_maintained: health.and_then(|h| h.scorecard_maintained),
+                health_risk: health.map(|h| {
+                    match h.risk {
+                        crate::supply_chain::package_health::PackageHealthRisk::Healthy => {
+                            "healthy"
+                        }
+                        crate::supply_chain::package_health::PackageHealthRisk::Caution => {
+                            "caution"
+                        }
+                        crate::supply_chain::package_health::PackageHealthRisk::HighRisk => {
+                            "high_risk"
+                        }
+                    }
+                    .to_string()
+                }),
             });
         }
 
@@ -307,6 +413,32 @@ impl CloudClient {
 
             let propagation_path = f.paths.first().cloned().unwrap_or_default();
 
+            let cvss_vector = f
+                .cvss_vector
+                .clone()
+                .or_else(|| f.severity.vector.clone())
+                .filter(|v| !v.trim().is_empty());
+
+            let exploit_refs =
+                crate::scanner::exploit_intel::ExploitClassifier::classify_references(&f.poc_urls);
+            let exploit_confidence = if exploit_refs
+                .iter()
+                .any(|e| e.confidence == crate::scanner::exploit_intel::ExploitConfidence::Verified)
+            {
+                Some("verified".to_string())
+            } else if !exploit_refs.is_empty() {
+                Some("unverified".to_string())
+            } else {
+                None
+            };
+
+            let ssvc = crate::scanner::ssvc::evaluate_ssvc(f);
+            let reachability_reason = f
+                .reachability
+                .as_ref()
+                .and_then(|r| r.reason_code)
+                .map(|rc| rc.as_str().to_string());
+
             fact_findings.push(FactFindingItem {
                 id: f.id.clone(),
                 package_name: f.package.clone(),
@@ -322,6 +454,12 @@ impl CloudClient {
                 cvss_score,
                 scope,
                 propagation_path,
+                cvss_vector,
+                kev_sources: f.kev_sources.clone(),
+                exploit_confidence,
+                ssvc_decision: Some(ssvc.decision.as_str().to_string()),
+                ssvc_vector: Some(ssvc.vector),
+                reachability_reason,
             });
         }
 
@@ -338,6 +476,7 @@ impl CloudClient {
             } else {
                 sast_count += 1;
             }
+            let (owasp_llm, owasp_agentic, mitre_atlas) = Self::taxonomy_for_rule(&cf.rule_id);
             code_findings.push(FactCodeFindingItem {
                 rule_id: cf.rule_id.clone(),
                 category: cf.category.clone(),
@@ -354,6 +493,9 @@ impl CloudClient {
                     .as_deref()
                     .map(crate::scanner::sast::sanitize_sink_signature),
                 remediation: cf.remediation.clone(),
+                owasp_llm,
+                owasp_agentic,
+                mitre_atlas,
             });
         }
 
@@ -385,6 +527,7 @@ impl CloudClient {
                 "SC-017" => Some("CWE-506".to_string()),
                 "SC-018" => Some("CWE-502".to_string()),
                 "SC-019" => Some("CWE-829".to_string()),
+                "SC-020" => Some("CWE-1104".to_string()),
                 "SC-007" => Some("CWE-200".to_string()),
                 "SC-003" => Some("CWE-94".to_string()),
                 "SC-004" => Some("CWE-78".to_string()),
@@ -421,6 +564,7 @@ impl CloudClient {
                 _ => Some(format!("Review supply chain signal '{}'", sc.signal_name)),
             };
 
+            let (owasp_llm, owasp_agentic, mitre_atlas) = Self::taxonomy_for_rule(&sc.rule_id);
             code_findings.push(FactCodeFindingItem {
                 rule_id: sc.rule_id.clone(),
                 category: "SUPPLY_CHAIN".to_string(),
@@ -434,6 +578,9 @@ impl CloudClient {
                     .as_deref()
                     .map(crate::scanner::sast::sanitize_sink_signature),
                 remediation,
+                owasp_llm,
+                owasp_agentic,
+                mitre_atlas,
             });
         }
 
@@ -487,6 +634,17 @@ impl CloudClient {
                             .next()
                             .unwrap_or("unknown")
                             .to_ascii_lowercase();
+                        let policy = vexa_core::model_policy::assess_model_asset(&name);
+                        let tier = match policy.license_tier {
+                            vexa_core::model_policy::ModelLicenseTier::Permissive => "permissive",
+                            vexa_core::model_policy::ModelLicenseTier::RestrictedCommercial => {
+                                "restricted_commercial"
+                            }
+                            vexa_core::model_policy::ModelLicenseTier::NonCommercial => {
+                                "non_commercial"
+                            }
+                            vexa_core::model_policy::ModelLicenseTier::Unknown => "unknown",
+                        };
                         models.push(FactModelItem {
                             name,
                             file_path: fp.clone(),
@@ -494,6 +652,9 @@ impl CloudClient {
                             rule_id: sc.rule_id.clone(),
                             severity: sc.severity.as_str().to_string(),
                             signal_name: sc.signal_name.clone(),
+                            model_license: Some(policy.license_id.to_string()),
+                            model_license_tier: Some(tier.to_string()),
+                            provenance_pinned: Some(policy.provenance_pinned),
                         });
                     }
                 }
@@ -837,5 +998,112 @@ mod tests {
             Some("0123456789abcdef0123456789abcdef01234567")
         );
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn extract_facts_populates_phase_1_to_4_threat_intel_and_ai_governance() {
+        use crate::core::dep_graph::{DepGraph, PkgManagerInfo};
+        use crate::supply_chain::local_analyzer::SupplyChainFinding;
+        use crate::supply_chain::package_health::{PackageHealthReport, PackageHealthRisk};
+        use crate::types::{
+            ExploitMaturity, PkgInfo, ReachabilityResult, ReachabilityStatus, ReasonCode,
+            SeverityInfo, SeverityLevel, VulnerabilityFinding,
+        };
+
+        let root = PkgInfo::new("ai-app", "1.0.0", "npm");
+        let mut graph = DepGraph::new(
+            root,
+            PkgManagerInfo {
+                name: "npm".to_string(),
+                version: "10.0.0".to_string(),
+            },
+        );
+        let dep = PkgInfo::new("lodash", "4.17.20", "npm");
+        graph.add_pkg(dep);
+
+        let v4_vec = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N";
+        let mut sr = ScanResult::default();
+        sr.vulnerabilities.push(VulnerabilityFinding {
+            id: "CVE-2026-9001".to_string(),
+            package: "lodash".to_string(),
+            version: "4.17.20".to_string(),
+            ecosystem: "npm".to_string(),
+            severity: SeverityInfo {
+                level: SeverityLevel::Critical,
+                score: 9.3,
+                vector: Some(v4_vec.to_string()),
+            },
+            cvss_vector: Some(v4_vec.to_string()),
+            is_kev: true,
+            kev_sources: vec!["CISA-KEV".to_string(), "ENISA-EUVD".to_string()],
+            exploit_maturity: ExploitMaturity::ActiveKev,
+            poc_urls: vec!["https://www.exploit-db.com/exploits/52001".to_string()],
+            reachability: Some(ReachabilityResult {
+                status: ReachabilityStatus::Unreachable,
+                is_direct_call: false,
+                call_sites: vec![],
+                target_functions: vec!["template".to_string()],
+                reason_code: Some(ReasonCode::AnalysisCompleteNoUsage),
+                analyzer_version: "1.10.0".to_string(),
+            }),
+            ..Default::default()
+        });
+        sr.package_health.push(PackageHealthReport {
+            package: "lodash".to_string(),
+            version: "4.17.20".to_string(),
+            ecosystem: "npm".to_string(),
+            is_deprecated: false,
+            has_slsa_provenance: true,
+            source_project: Some("github.com/lodash/lodash".to_string()),
+            scorecard_overall: Some(7.8),
+            scorecard_maintained: Some(9),
+            risk: PackageHealthRisk::Healthy,
+            risk_reasons: vec![],
+            fetched_at: "2026-11-30T00:00:00Z".to_string(),
+        });
+        sr.supply_chain_findings.push(SupplyChainFinding {
+            rule_id: "SC-018".to_string(),
+            signal_name: "ai_model_pickle_rce".to_string(),
+            severity: SeverityLevel::Critical,
+            message: "Pickle RCE in meta-llama-3.1-8b:latest.pt".to_string(),
+            file_path: Some("models/meta-llama-3.1-8b:latest".to_string()),
+            line: Some(1),
+            snippet: Some("posix.system".to_string()),
+        });
+
+        let payload = CloudClient::extract_facts(&graph, &sr);
+        let finding = &payload.findings[0];
+        assert_eq!(finding.cvss_vector.as_deref(), Some(v4_vec));
+        assert_eq!(finding.kev_sources, vec!["CISA-KEV", "ENISA-EUVD"]);
+        assert_eq!(finding.exploit_confidence.as_deref(), Some("verified"));
+        assert_eq!(finding.ssvc_decision.as_deref(), Some("Attend"));
+        assert_eq!(
+            finding.reachability_reason.as_deref(),
+            Some("ANALYSIS_COMPLETE_NO_USAGE")
+        );
+
+        let pkg = payload
+            .packages
+            .iter()
+            .find(|p| p.name == "lodash")
+            .unwrap();
+        assert_eq!(pkg.has_slsa_provenance, Some(true));
+        assert_eq!(pkg.scorecard_overall, Some(7.8));
+        assert_eq!(pkg.health_risk.as_deref(), Some("healthy"));
+
+        let cf = &payload.code_findings[0];
+        assert_eq!(cf.owasp_llm.as_deref(), Some("LLM03:2025-Supply Chain"));
+        assert_eq!(
+            cf.owasp_agentic.as_deref(),
+            Some("ASI05-Unexpected Code Execution")
+        );
+
+        let model = &payload.models[0];
+        assert_eq!(model.model_license.as_deref(), Some("Meta-Llama-Community"));
+        assert_eq!(
+            model.model_license_tier.as_deref(),
+            Some("restricted_commercial")
+        );
+        assert_eq!(model.provenance_pinned, Some(false));
     }
 }

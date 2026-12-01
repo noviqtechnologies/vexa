@@ -22,22 +22,42 @@ pub struct LocalSupplyChainAnalyzer;
 
 static POPULAR_PACKAGES_CACHE: OnceLock<Vec<String>> = OnceLock::new();
 
-/// Returns the curated popular packages baseline loaded from `VEXA_POPULAR_PACKAGES_PATH`
-/// (if set and valid JSON array) or the embedded `data/popular_packages.json` dataset.
+/// Returns the popular packages baseline merged from:
+/// 1. `VEXA_POPULAR_PACKAGES_PATH` (explicit JSON array override)
+/// 2. `<cache_dir>/popular_packages.json` (dynamically synced top packages)
+/// 3. Embedded `data/popular_packages.json` fallback dataset
 pub fn popular_packages() -> &'static [String] {
     POPULAR_PACKAGES_CACHE.get_or_init(|| {
+        let mut merged: Vec<String> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+
+        let mut ingest = |raw: &str| {
+            if let Ok(parsed) = serde_json::from_str::<Vec<String>>(raw) {
+                for pkg in parsed {
+                    let norm = pkg.trim().to_string();
+                    if !norm.is_empty() && seen.insert(norm.to_ascii_lowercase()) {
+                        merged.push(norm);
+                    }
+                }
+            }
+        };
+
         if let Ok(path) = std::env::var("VEXA_POPULAR_PACKAGES_PATH") {
             let trimmed = path.trim();
             if !trimmed.is_empty() {
                 if let Ok(raw) = fs::read_to_string(trimmed) {
-                    if let Ok(parsed) = serde_json::from_str::<Vec<String>>(&raw) {
-                        return parsed;
-                    }
+                    ingest(&raw);
                 }
             }
         }
-        serde_json::from_str::<Vec<String>>(include_str!("../../data/popular_packages.json"))
-            .unwrap_or_default()
+
+        let cached_path = crate::scanner::paths::default_cache_dir().join("popular_packages.json");
+        if let Ok(raw) = fs::read_to_string(&cached_path) {
+            ingest(&raw);
+        }
+
+        ingest(include_str!("../../data/popular_packages.json"));
+        merged
     })
 }
 
@@ -69,11 +89,9 @@ impl LocalSupplyChainAnalyzer {
         findings
     }
 
-    /// Rule SC-018 & SC-019: Scans AI model serialization artifacts (.pkl, .pt, .pth, .ckpt, .joblib),
-    /// Jupyter notebooks (.ipynb), and Dockerfiles for Hugging Face / pickle supply-chain risks.
+    /// Rule SC-018 & SC-019: Scans AI model serialization artifacts (.pkl, .pt, .pth, .ckpt, .joblib, .keras, .onnx),
+    /// Jupyter notebooks (.ipynb), and Dockerfiles for Hugging Face / pickle / Keras / ONNX supply-chain risks.
     pub fn scan_ai_models_and_notebooks(root: &Path, findings: &mut Vec<SupplyChainFinding>) {
-        use std::io::Read;
-
         for entry in WalkDir::new(root)
             .max_depth(6)
             .into_iter()
@@ -98,62 +116,100 @@ impl LocalSupplyChainAnalyzer {
                 .to_string_lossy()
                 .replace('\\', "/");
 
-            // 1. Pickle-based model serialization artifacts (.pkl, .pickle, .pt, .pth, .ckpt, .joblib)
-            if lower.ends_with(".pkl")
-                || lower.ends_with(".pickle")
-                || lower.ends_with(".pt")
-                || lower.ends_with(".pth")
-                || lower.ends_with(".ckpt")
-                || lower.ends_with(".joblib")
-            {
-                if let Ok(mut f) = fs::File::open(path) {
-                    let mut buf = vec![0u8; 256 * 1024];
-                    let n = f.read(&mut buf).unwrap_or(0);
-                    let slice = &buf[..n];
-                    let text_lossy = String::from_utf8_lossy(slice);
-                    if text_lossy.starts_with("version https://git-lfs.github.com/spec/v1") {
-                        findings.push(SupplyChainFinding {
-                            rule_id: "SC-018".to_string(),
-                            signal_name: "ai_model_unsafe_serialization".to_string(),
-                            severity: SeverityLevel::Medium,
-                            message: format!(
-                                "Git LFS pointer references pickle-based model '{}' — migrate to SafeTensors or verify SHA-256 + weights_only=True",
-                                rel
-                            ),
-                            file_path: Some(rel),
-                            line: None,
-                            snippet: None,
-                        });
-                    } else {
-                        let has_dangerous_pickle_symbol = [
-                            "posix",
-                            "subprocess",
-                            "builtins",
-                            "os\nsystem",
-                            "nt\nsystem",
-                            "marshal\nloads",
-                            "webbrowser",
-                            "importlib",
-                        ]
-                        .iter()
-                        .any(|pat| slice.windows(pat.len()).any(|w| w == pat.as_bytes()));
-                        let has_pickle_opcode =
-                            slice.contains(&0x80) || slice.contains(&b'R') || slice.contains(&0x93);
-
-                        if has_dangerous_pickle_symbol && has_pickle_opcode {
+            // 1. AI Model serialization artifacts (.pkl, .pickle, .pt, .pth, .ckpt, .joblib, .keras, .onnx)
+            if crate::supply_chain::model_scanner::is_supported_model_extension(&lower) {
+                use crate::supply_chain::model_scanner::{inspect_model_file, ModelFindingKind};
+                for kind in inspect_model_file(path) {
+                    match kind {
+                        ModelFindingKind::GitLfsPicklePointer => {
+                            findings.push(SupplyChainFinding {
+                                rule_id: "SC-018".to_string(),
+                                signal_name: "ai_model_unsafe_serialization".to_string(),
+                                severity: SeverityLevel::Medium,
+                                message: format!(
+                                    "Git LFS pointer references unsafe model format '{}' — migrate to SafeTensors or verify SHA-256 + weights_only=True",
+                                    rel
+                                ),
+                                file_path: Some(rel.clone()),
+                                line: None,
+                                snippet: None,
+                            });
+                        }
+                        ModelFindingKind::PickleRce {
+                            dangerous_globals,
+                            archive_entry,
+                        } => {
+                            let location_detail = archive_entry
+                                .map(|e| format!(" (archive entry '{}')", e))
+                                .unwrap_or_default();
+                            let globals_list = dangerous_globals
+                                .iter()
+                                .take(5)
+                                .cloned()
+                                .collect::<Vec<_>>()
+                                .join(", ");
                             findings.push(SupplyChainFinding {
                                 rule_id: "SC-018".to_string(),
                                 signal_name: "ai_model_pickle_rce".to_string(),
                                 severity: SeverityLevel::Critical,
                                 message: format!(
-                                    "Model artifact '{}' contains executable pickle deserialization opcodes/modules (RCE risk on load); replace with SafeTensors",
+                                    "Model artifact '{}'{} contains executable pickle globals [{}] (RCE risk on load); replace with SafeTensors",
+                                    rel, location_detail, globals_list
+                                ),
+                                file_path: Some(rel.clone()),
+                                line: None,
+                                snippet: Some(globals_list),
+                            });
+                        }
+                        ModelFindingKind::KerasLambdaRce { layer_names } => {
+                            let layers = layer_names
+                                .iter()
+                                .take(5)
+                                .cloned()
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            findings.push(SupplyChainFinding {
+                                rule_id: "SC-018".to_string(),
+                                signal_name: "ai_model_keras_lambda_rce".to_string(),
+                                severity: SeverityLevel::Critical,
+                                message: format!(
+                                    "Keras model '{}' defines executable Lambda layer(s) [{}] (arbitrary code execution on load)",
+                                    rel, layers
+                                ),
+                                file_path: Some(rel.clone()),
+                                line: None,
+                                snippet: Some(layers),
+                            });
+                        }
+                        ModelFindingKind::ZipSlipArchiveEntry { entry_name } => {
+                            findings.push(SupplyChainFinding {
+                                rule_id: "SC-018".to_string(),
+                                signal_name: "ai_model_archive_path_traversal".to_string(),
+                                severity: SeverityLevel::Critical,
+                                message: format!(
+                                    "Model archive '{}' contains path-traversal entry '{}' (Zip Slip risk on extraction)",
+                                    rel, entry_name
+                                ),
+                                file_path: Some(rel.clone()),
+                                line: None,
+                                snippet: Some(entry_name),
+                            });
+                        }
+                        ModelFindingKind::OnnxExternalDataTraversal => {
+                            findings.push(SupplyChainFinding {
+                                rule_id: "SC-018".to_string(),
+                                signal_name: "ai_model_onnx_path_traversal".to_string(),
+                                severity: SeverityLevel::High,
+                                message: format!(
+                                    "ONNX model '{}' contains external_data path traversal ('../'); may read arbitrary files on load",
                                     rel
                                 ),
-                                file_path: Some(rel),
+                                file_path: Some(rel.clone()),
                                 line: None,
                                 snippet: None,
                             });
-                        } else {
+                        }
+                        ModelFindingKind::UnsafePickleSerialization => {
                             findings.push(SupplyChainFinding {
                                 rule_id: "SC-018".to_string(),
                                 signal_name: "ai_model_unsafe_serialization".to_string(),
@@ -162,7 +218,7 @@ impl LocalSupplyChainAnalyzer {
                                     "Unsafe pickle-based model serialization artifact '{}' committed to repo; migrate to SafeTensors",
                                     rel
                                 ),
-                                file_path: Some(rel),
+                                file_path: Some(rel.clone()),
                                 line: None,
                                 snippet: None,
                             });
@@ -349,11 +405,30 @@ impl LocalSupplyChainAnalyzer {
     }
 
     pub fn scan_mcp_configs(root: &Path, findings: &mut Vec<SupplyChainFinding>) {
+        let threat_feed = vexa_core::ai_threat_feed::load_active_feed(Some(
+            &crate::scanner::paths::default_cache_dir(),
+        ));
         for srv in vexa_core::ai_bom::discover_mcp_configs(root) {
             let command = srv.command.as_deref().unwrap_or("");
             let args: Vec<&str> = srv.args.iter().map(|s| s.as_str()).collect();
             let rel = srv.source_file.clone();
             let srv_name = srv.name.as_str();
+
+            // Check against signed/external AI & MCP threat feed (ARC-ADV-* / malicious_mcp_packages)
+            for hit in threat_feed.match_mcp_server(srv_name, srv.command.as_deref(), &srv.args) {
+                findings.push(SupplyChainFinding {
+                    rule_id: hit.id.clone(),
+                    signal_name: "malicious_mcp_server".to_string(),
+                    severity: SeverityLevel::from_str_loose(&hit.severity),
+                    message: format!(
+                        "MCP server '{}' matched AI threat feed entry '{}': {}",
+                        srv_name, hit.id, hit.reason
+                    ),
+                    file_path: Some(rel.clone()),
+                    line: None,
+                    snippet: Some(hit.name_pattern.clone()),
+                });
+            }
 
             // Rule SC-015: npx -y without pinned version
             if (command == "npx" || args.contains(&"npx"))
@@ -1663,10 +1738,9 @@ mod tests {
         )
         .unwrap();
 
-        // 2. Malicious pickle payload (.pkl)
-        let mut malicious_pkl = vec![0x80u8, 0x04, 0x95];
-        malicious_pkl.extend_from_slice(b"posix\nsystem\n(S'id'\ntR.");
-        std::fs::write(temp_dir.join("evil_model.pkl"), &malicious_pkl).unwrap();
+        // 2. Malicious pickle payload (.pkl) — valid Protocol 2 GLOBAL(posix, system) + REDUCE
+        let malicious_pkl = b"\x80\x02cposix\nsystem\n(S'id'\ntR.";
+        std::fs::write(temp_dir.join("evil_model.pkl"), malicious_pkl).unwrap();
 
         // 3. Git LFS pointer (.pt)
         std::fs::write(

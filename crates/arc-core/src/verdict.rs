@@ -44,6 +44,9 @@ impl Explanation {
                 out.push_str(&format!("{}. {}\n", idx + 1, opt));
             }
         }
+        if let Some(tax) = vexa_core::ai_taxonomy::map_rule_id(&rule_id.0) {
+            out.push_str(&format!("\nAI Governance: {}\n", tax.format_summary()));
+        }
         if let Some(ref url) = self.policy_url {
             out.push_str(&format!("\nPolicy Reference: {url}\n"));
         }

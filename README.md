@@ -221,8 +221,8 @@ See [docs/sca/cicd-integration.md](docs/sca/cicd-integration.md) for GitLab CI, 
 | Crate | Responsibility |
 | :--- | :--- |
 | [`vexa-cli`](crates/vexa-cli) | Unified `vexa` CLI binary (`vexa sca`, `vexa arc`, and shared root commands). |
-| [`vexa-core`](crates/vexa-core) | Pure-Rust primitives: CVSS v3/v4, OpenSSF `MAL-*` intel, FS traversal guards, AI-BOM, Python lockfiles, and JS/TS (`oxc_parser`) & Python (`rustpython-parser`) AST analysis. |
-| [`vexa-sca`](crates/vexa-sca) | SCA scanner, lockfile & container parsers, OSV/KEV/EPSS client, SAST, license auditing, same-major PR patcher, and `.vexadb` Ed25519 verification. |
+| [`vexa-core`](crates/vexa-core) | Pure-Rust primitives: spec-compliant FIRST.org CVSS v2/v3/v4, OpenSSF `MAL-*` intel, OWASP LLM 2025 / OWASP Agentic / MITRE ATLAS taxonomy mapping, signed `AiThreatFeedV1`, model license/provenance policy, FS traversal guards, AI-BOM, Python lockfiles, and JS/TS (`oxc_parser`), Python (`rustpython-parser`), & Go source reachability analyzers. |
+| [`vexa-sca`](crates/vexa-sca) | SCA scanner, lockfile & container parsers (Alpine/Wolfi/Chainguard/Debian/Ubuntu/RPM), OSV + CVE List v5 (CNA) fallback, multi-source KEV (CISA + ENISA EUVD), EPSS, CISA SSVC v2.1 prioritization, standalone OpenVEX v0.2.0 & CycloneDX 1.6 VEX/SBOM export, verified exploit intel, ZIP/Pickle/Keras/ONNX model scanner, `deps.dev`/Scorecard health (`SC-020`), SAST, license auditing, same-major PR patcher, and `.vexadb` Ed25519 verification. |
 | [`arc-core`](crates/arc-core) | Normalized action events, MCP risk profiling, and shared Arc contracts. |
 | [`arc-dlp`](crates/arc-dlp) | Secret scanning, PII/credential redaction, local pseudonymization vault, and AST verification. |
 | [`arc-discover`](crates/arc-discover) | Parallel `.gitignore`/`.arcignore`-aware AI workspace discovery and CycloneDX v1.6 AI-BOM export. |
@@ -243,7 +243,13 @@ See [docs/sca/cicd-integration.md](docs/sca/cicd-integration.md) for GitLab CI, 
 | `VEXA_API_BASE_URL` | `https://api.vexasec.io/v1` | Canonical Vexa Cloud API base URL. |
 | `VEXA_CREDENTIALS_PATH` | `~/.vexa/credentials.json` | Override credentials file path (useful for CI/isolated tests). |
 | `VEXA_CACHE_DIR` | OS cache dir (`vexa/cache`) | Override local advisory/package cache directory. |
-| `VEXA_VULN_SYMBOLS_PATH` | — | Path to synced `vuln_symbols_v1.json` reachability symbol map. |
+| `VEXA_VULN_SYMBOLS_PATH` | — | Path to synced `vuln_symbols_v1.json` reachability symbol map (auto-enriched on live scans). |
+| `VEXA_EXTRA_KEV_URL` | — | Optional HTTPS URL for an additional KEV feed (e.g., VulnCheck KEV mirror or internal enterprise KEV). |
+| `VEXA_DISABLE_CNA_FALLBACK` | `0` | Set to `1` to disable direct CVE List v5 (CNA/ADP) fallback lookups when OSV lacks CVSS scores. |
+| `VEXA_DISABLE_DEPSDEV` | `0` | Set to `1` to disable Google `deps.dev` / OpenSSF Scorecard package health lookups (`SC-020`). |
+| `VEXA_AI_THREAT_FEED_PATH` | `<cache>/ai_threat_feed_v1.json` | Path to a signed or local `AiThreatFeedV1` bundle (`ARC-ADV-*`, malicious MCP servers, dynamic poison rules). |
+| `VEXA_AI_THREAT_FEED_PUBKEY_HEX` | — | 64-hex Ed25519 public key used to fail-closed verify signed `AiThreatFeedV1` envelopes. |
+| `VEXA_EXTRA_OAST_DOMAINS` | — | Optional comma-separated list of additional OAST/callback domains blocked on tainted agent egress (`ARC-EGRESS-001`). |
 | `ARC_SESSION_HMAC_KEY` | `~/.arc/session.key` | HMAC-SHA256 key for Session Taint DAG integrity. |
 
 ---

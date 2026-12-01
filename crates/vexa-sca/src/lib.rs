@@ -582,7 +582,7 @@ mod tests {
         );
 
         assert!(html.contains("<!DOCTYPE html>"));
-        assert!(html.contains("Vexa SCA Security Report"));
+        assert!(html.contains("Vexa Security Report"));
         assert!(html.contains("sample-npm-app"));
         assert!(html.contains("lodash"));
     }

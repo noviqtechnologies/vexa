@@ -61,6 +61,8 @@ pub struct ScanResult {
     pub baseline_vulnerabilities_count: usize,
     /// Detailed diagnostic list of packages that were unavailable.
     pub unavailable_packages: Vec<String>,
+    /// Google `deps.dev` / OpenSSF Scorecard health reports for scanned packages (live scans only).
+    pub package_health: Vec<crate::supply_chain::package_health::PackageHealthReport>,
 }
 
 /// OSV Ecosystem Specific Import metadata (DDD §3.3)
@@ -476,6 +478,61 @@ impl VulnScanner {
             }
         }
 
+        // Persist any newly discovered advisory -> symbol mappings into vuln_symbols_v1.json
+        // so ReachabilityEngine dynamically grows beyond the embedded baseline.
+        let discovered_symbols: Vec<(String, Vec<String>)> = vulnerabilities
+            .iter()
+            .filter(|v| !v.affected_symbols.is_empty())
+            .map(|v| {
+                let id = v.cve.clone().unwrap_or_else(|| v.id.clone());
+                (id, v.affected_symbols.clone())
+            })
+            .collect();
+        if !discovered_symbols.is_empty() {
+            let _ = crate::scanner::symbol_extractor::persist_discovered_symbols(
+                &self.cache.cache_dir,
+                &discovered_symbols,
+                "osv-live",
+            );
+        }
+
+        // Enrich findings with direct CVE List v5 (CNA / ADP) fallback when OSV lacks CVSS scores
+        let is_live_upstream = self.offline_advisories.is_none()
+            && self.batch_api_url.starts_with("https://api.osv.dev");
+        if is_live_upstream {
+            crate::scanner::cna_fallback::enrich_missing_cvss_from_cna(
+                &mut vulnerabilities,
+                &self.cache.cache_dir,
+                &self.client,
+            )
+            .await;
+        }
+
+        // Assess package health & OpenSSF Scorecard via Google deps.dev (best-effort, cached 24h)
+        let mut health_findings = Vec::new();
+        let mut package_health_reports: Vec<
+            crate::supply_chain::package_health::PackageHealthReport,
+        > = Vec::new();
+        if is_live_upstream {
+            let reports = crate::supply_chain::package_health::assess_packages(
+                &pkgs,
+                &self.cache.cache_dir,
+                &self.client,
+            )
+            .await;
+            package_health_reports = reports.into_values().collect();
+            package_health_reports.sort_by(|a, b| {
+                (a.ecosystem.as_str(), a.package.as_str(), a.version.as_str()).cmp(&(
+                    b.ecosystem.as_str(),
+                    b.package.as_str(),
+                    b.version.as_str(),
+                ))
+            });
+            health_findings = crate::supply_chain::package_health::to_supply_chain_findings(
+                &package_health_reports,
+            );
+        }
+
         // Enrich findings with EPSS exploit prediction likelihood
         self.epss_resolver
             .enrich_findings(&mut vulnerabilities)
@@ -483,11 +540,14 @@ impl VulnScanner {
 
         // Re-classify exploit maturity now that EPSS scores are populated
         for v in &mut vulnerabilities {
-            v.exploit_maturity = crate::scanner::exploit_intel::ExploitClassifier::classify(
-                v.is_kev,
-                &v.poc_urls,
-                v.epss.as_ref().map(|e| e.score),
-            );
+            let classified =
+                crate::scanner::exploit_intel::ExploitClassifier::classify_references(&v.poc_urls);
+            v.exploit_maturity =
+                crate::scanner::exploit_intel::ExploitClassifier::classify_with_confidence(
+                    v.is_kev,
+                    &classified,
+                    v.epss.as_ref().map(|e| e.score),
+                );
         }
 
         // Sort by severity (Critical -> High -> Medium -> Low)
@@ -538,7 +598,7 @@ impl VulnScanner {
             vulnerabilities_count: vulns_count,
             has_cycles: dep_graph.has_cycles(),
             vulnerabilities,
-            supply_chain_findings: Vec::new(),
+            supply_chain_findings: health_findings,
             code_findings: Vec::new(),
             unreachable_count: 0,
             advisory_status,
@@ -549,6 +609,7 @@ impl VulnScanner {
             new_vulnerabilities_count: vulns_count,
             baseline_vulnerabilities_count: 0,
             unavailable_packages,
+            package_health: package_health_reports,
         })
     }
 
@@ -1267,6 +1328,11 @@ impl VulnScanner {
                     }
                 }
             }
+            for extra_sym in
+                crate::scanner::symbol_extractor::extract_symbols_from_osv_advisory(adv)
+            {
+                symbols.insert(extra_sym);
+            }
         }
         let mut res: Vec<String> = symbols.into_iter().collect();
         res.sort();
@@ -1483,6 +1549,23 @@ impl VulnScanner {
         } else {
             None
         };
+        // Collect KEV provenance (CISA-KEV / ENISA-EUVD / CUSTOM-KEV) across the primary ID, CVE and aliases.
+        let mut kev_sources: Vec<String> = Vec::new();
+        if is_kev {
+            let mut candidates: Vec<&str> = vec![primary_id.as_str()];
+            if let Some(c) = cve.as_deref() {
+                candidates.push(c);
+            }
+            candidates.extend(aliases.iter().map(String::as_str));
+            for cand in candidates {
+                for src in kev_guard.get_sources(cand) {
+                    if !kev_sources.contains(&src) {
+                        kev_sources.push(src);
+                    }
+                }
+            }
+            kev_sources.sort();
+        }
         drop(kev_guard);
 
         // 6. Best title / summary
@@ -1554,8 +1637,9 @@ impl VulnScanner {
                 }
             }
         }
-        let mut references: Vec<String> = ref_set.into_iter().take(4).collect();
-        references.sort();
+        let mut all_references: Vec<String> = ref_set.into_iter().collect();
+        all_references.sort();
+        let references: Vec<String> = all_references.iter().take(4).cloned().collect();
 
         // 8. Details
         let details = cluster
@@ -1564,23 +1648,37 @@ impl VulnScanner {
             .max_by_key(|s| s.len())
             .map(|s| s.to_string());
 
-        // 9. CVSS Vector string & Public PoC URLs
+        // 9. CVSS Vector string (v4.0 or v3.x) & Public PoC URLs (extracted from ALL references)
         let cvss_vector = cluster.iter().find_map(|adv| {
             adv.get("severity")
                 .and_then(|s| s.as_array())
                 .and_then(|arr| {
-                    arr.iter().find_map(|item| {
-                        item.get("score")
-                            .and_then(|sc| sc.as_str())
-                            .filter(|sc| sc.starts_with("CVSS:3"))
-                            .map(|sc| sc.to_string())
-                    })
+                    arr.iter()
+                        .find_map(|item| {
+                            item.get("score")
+                                .and_then(|sc| sc.as_str())
+                                .filter(|sc| sc.starts_with("CVSS:4."))
+                                .map(|sc| sc.to_string())
+                        })
+                        .or_else(|| {
+                            arr.iter().find_map(|item| {
+                                item.get("score")
+                                    .and_then(|sc| sc.as_str())
+                                    .filter(|sc| sc.starts_with("CVSS:3."))
+                                    .map(|sc| sc.to_string())
+                            })
+                        })
                 })
         });
-        let poc_urls =
-            crate::scanner::exploit_intel::ExploitClassifier::extract_poc_references(&references);
+        let classified_exploits =
+            crate::scanner::exploit_intel::ExploitClassifier::classify_references(&all_references);
+        let poc_urls: Vec<String> = classified_exploits.iter().map(|e| e.url.clone()).collect();
         let exploit_maturity =
-            crate::scanner::exploit_intel::ExploitClassifier::classify(is_kev, &poc_urls, None);
+            crate::scanner::exploit_intel::ExploitClassifier::classify_with_confidence(
+                is_kev,
+                &classified_exploits,
+                None,
+            );
 
         let scope = if is_transitive {
             "transitive"
@@ -1627,6 +1725,7 @@ impl VulnScanner {
             cvss_vector,
             exploit_maturity,
             poc_urls,
+            kev_sources,
         };
         finding.priority_score = finding.compute_priority_score();
 

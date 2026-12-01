@@ -85,27 +85,55 @@ pub fn generate_cyclonedx_1_6_bom(report: &AuditReport) -> CycloneDxBom {
     let mut components = Vec::new();
     let mut services = Vec::new();
 
-    // 1. Models
+    // 1. Models (enriched with license tier & provenance pinning policy)
     for model in &report.model_assets {
+        let policy = vexa_core::model_policy::assess_model_asset(&model.name);
+        let tier_str = match policy.license_tier {
+            vexa_core::model_policy::ModelLicenseTier::Permissive => "permissive",
+            vexa_core::model_policy::ModelLicenseTier::RestrictedCommercial => {
+                "restricted_commercial"
+            }
+            vexa_core::model_policy::ModelLicenseTier::NonCommercial => "non_commercial",
+            vexa_core::model_policy::ModelLicenseTier::Unknown => "unknown",
+        };
+        let mut props = vec![
+            BomProperty {
+                name: "arc:asset:kind".to_string(),
+                value: "ai-model".to_string(),
+            },
+            BomProperty {
+                name: "arc:model:format".to_string(),
+                value: model.kind.clone(),
+            },
+            BomProperty {
+                name: "arc:model:size_bytes".to_string(),
+                value: model.size_bytes.to_string(),
+            },
+            BomProperty {
+                name: "vexa:ai:model_license".to_string(),
+                value: policy.license_id.to_string(),
+            },
+            BomProperty {
+                name: "vexa:ai:model_license_tier".to_string(),
+                value: tier_str.to_string(),
+            },
+            BomProperty {
+                name: "vexa:ai:provenance_pinned".to_string(),
+                value: policy.provenance_pinned.to_string(),
+            },
+        ];
+        if let Some(note) = policy.notes {
+            props.push(BomProperty {
+                name: "vexa:ai:model_license_note".to_string(),
+                value: note.to_string(),
+            });
+        }
         components.push(BomComponent {
             kind: "machine-learning-model".to_string(),
             bom_ref: format!("model:{}", model.name),
             name: model.name.clone(),
             version: None,
-            properties: vec![
-                BomProperty {
-                    name: "arc:asset:kind".to_string(),
-                    value: "ai-model".to_string(),
-                },
-                BomProperty {
-                    name: "arc:model:format".to_string(),
-                    value: model.kind.clone(),
-                },
-                BomProperty {
-                    name: "arc:model:size_bytes".to_string(),
-                    value: model.size_bytes.to_string(),
-                },
-            ],
+            properties: props,
         });
     }
 

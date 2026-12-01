@@ -496,9 +496,9 @@ pub fn format_pr_comment_report(
 
     // Headline
     if is_incomplete {
-        out.push_str("### ⚠️ Vexa SCA checks are incomplete. Review scan diagnostics.\n\n");
+        out.push_str("### ⚠️ Vexa checks are incomplete. Review scan diagnostics.\n\n");
     } else if gate_passed && total_all_issues == 0 {
-        out.push_str("### ✅ Vexa SCA checks have passed. No issues have been found so far.\n\n");
+        out.push_str("### ✅ Vexa checks have passed. No issues have been found so far.\n\n");
     } else if gate_passed {
         let mode_note = if no_fail {
             "report-only (`--no-fail`)"
@@ -506,11 +506,11 @@ pub fn format_pr_comment_report(
             "below fail threshold or advisory"
         };
         out.push_str(&format!(
-            "### ✅ Vexa SCA checks have passed ({total_all_issues} issue(s) {mode_note}).\n\n"
+            "### ✅ Vexa checks have passed ({total_all_issues} issue(s) {mode_note}).\n\n"
         ));
     } else {
         out.push_str(&format!(
-            "### ❌ Vexa SCA checks failed ({total_all_issues} total issue(s) found).\n\n"
+            "### ❌ Vexa checks failed ({total_all_issues} total issue(s) found).\n\n"
         ));
     }
 
@@ -863,7 +863,7 @@ pub fn format_pr_comment_report(
         ));
     }
 
-    out.push_str("💻 Catch issues earlier locally with `vexa-sca scan . --sast --secrets` or via MCP (`vexa-sca mcp`).\n");
+    out.push_str("💻 Catch issues earlier locally with `vexa sca scan . --sast --secrets` or via MCP (`vexa sca mcp`).\n");
     out
 }
 
@@ -874,11 +874,19 @@ pub fn format_github_step_summary_with_options(
     opts: &PrReportOptions<'_>,
 ) -> String {
     let mut out = String::new();
-    out.push_str("## 🛡️ Vexa SCA Security Report\n\n");
-    let status_badge = match scan_result.scan_status {
-        crate::types::ScanStatus::Pass => "🟢 **PASS**",
-        crate::types::ScanStatus::Fail => "🔴 **FAIL**",
-        crate::types::ScanStatus::Incomplete => "🟡 **INCOMPLETE**",
+    out.push_str("## 🛡️ Vexa Security Report\n\n");
+    let gate_failed = opts
+        .quality_gate
+        .map(|g| !g.passed)
+        .unwrap_or(scan_result.scan_status == crate::types::ScanStatus::Fail);
+    let status_badge = if scan_result.scan_status == crate::types::ScanStatus::Incomplete {
+        "🟡 **INCOMPLETE**"
+    } else if gate_failed {
+        "🔴 **FAIL**"
+    } else if scan_result.vulnerabilities.is_empty() {
+        "🟢 **PASS**"
+    } else {
+        "🟢 **PASS (Advisory)**"
     };
     out.push_str(&format!(
         "**Status:** {} | **Dependencies:** {} | **Active Vulnerabilities:** {}\n\n",
@@ -888,12 +896,13 @@ pub fn format_github_step_summary_with_options(
     ));
     out.push_str(&format_pr_comment_report(scan_result, remediations, opts));
     out.push_str("\n<details>\n<summary>🔍 <b>Vulnerability Intelligence & Exploit Threat Provenance</b></summary>\n\n");
-    out.push_str("- **Google OSV & GHSA:** Canonical identifiers, fixed release versions, and CWE classifications.\n");
-    out.push_str("- **NVD / CVSS v3.1:** Industry baseline severity metrics and vector strings.\n");
+    out.push_str("- **Google OSV, GHSA, `deps.dev` & OpenSSF `MAL-*` / Scorecard:** Canonical identifiers, malicious package advisories, SLSA provenance, package health, and CWE classifications.\n");
+    out.push_str("- **CVE List v5 (CNA Direct) & FIRST.org CVSS v2.0 / v3.1 / v4.0:** Direct CNA/ADP fallback when OSV/NVD lacks scoring, with spec-compliant CVSS v4.0 MacroVector calculation.\n");
     out.push_str(
-        "- **FIRST.org EPSS:** Empirical 30-day statistical exploit prediction likelihood.\n",
+        "- **FIRST.org EPSS & CISA SSVC v2.1:** Empirical 30-day statistical exploit likelihood and deterministic SSVC (`Act` / `Attend` / `Track*` / `Track`) prioritization.\n",
     );
-    out.push_str("- **CISA KEV & Exploit Repositories:** Real-world in-the-wild weaponized threats and public PoC code.\n\n");
+    out.push_str("- **Multi-Source KEV (CISA KEV + ENISA EUVD) & Verified Exploit Intel:** Confirmed in-the-wild exploitation plus confidence-tiered Exploit-DB, Metasploit, Nuclei, and Packet Storm references.\n");
+    out.push_str("- **Standards & AI Security Governance (OpenVEX v0.2.0, OWASP LLM 2025, OWASP Agentic & MITRE ATLAS):** Machine-readable VEX statements and deterministic taxonomy mapping for AI supply-chain, model serialization (ZIP/Pickle/Keras/ONNX), and agent runtime findings.\n\n");
     out.push_str("</details>\n");
     out
 }
@@ -1188,7 +1197,7 @@ mod tests {
             },
         );
         assert!(report.contains(super::PR_COMMENT_MARKER));
-        assert!(report.contains("Vexa SCA checks have passed. No issues have been found so far."));
+        assert!(report.contains("Vexa checks have passed. No issues have been found so far."));
         assert!(report
             .contains("| Status | Scan Engine | Critical | High | Medium | Low | Total (0) |"));
         assert!(
@@ -1378,5 +1387,50 @@ mod tests {
                     .unwrap(),
             4
         );
+    }
+
+    #[test]
+    fn step_summary_respects_passing_quality_gate_for_advisory_findings() {
+        let mut scan_result = ScanResult {
+            scan_status: crate::types::ScanStatus::Fail,
+            scanned_packages_count: 10,
+            ..Default::default()
+        };
+        scan_result.vulnerabilities.push(VulnerabilityFinding {
+            id: "CVE-2026-9999".to_string(),
+            package: "demo".to_string(),
+            severity: crate::types::SeverityInfo {
+                level: crate::types::SeverityLevel::Medium,
+                score: 5.3,
+                vector: None,
+            },
+            ..Default::default()
+        });
+        let gate = crate::scanner::quality_gate::QualityGateResult {
+            passed: true,
+            no_fail: false,
+            failure_reasons: vec![],
+            reachable_violations: 0,
+            unknown_reachability_violations: 0,
+            deferred_unreachable_count: 0,
+        };
+        let summary = super::format_github_step_summary_with_options(
+            &scan_result,
+            &[],
+            &super::PrReportOptions {
+                license_audit: None,
+                quality_gate: Some(&gate),
+                sast_enabled: false,
+                secrets_enabled: false,
+                dashboard_url: None,
+            },
+        );
+        assert!(summary.contains("## 🛡️ Vexa Security Report"));
+        assert!(summary.contains("🟢 **PASS (Advisory)**"));
+        assert!(!summary.contains("🔴 **FAIL**"));
+        assert!(summary.contains("Vexa checks have passed"));
+        assert!(summary.contains("`vexa sca scan . --sast --secrets`"));
+        assert!(summary.contains("CISA SSVC v2.1"));
+        assert!(summary.contains("OpenVEX v0.2.0"));
     }
 }

@@ -1230,6 +1230,49 @@ impl PolicyEvaluator {
             }
         }
 
+        // 2.1 Taint-Aware Egress, OAST Callback & Covert Exfiltration Protection (ARC-EGRESS-001)
+        // Blocks tainted sessions from exfiltrating to OAST/callback domains, raw public IPs,
+        // or covert markdown image channels even before untrusted content is ingested.
+        if cfg.enforce_taint_dag {
+            let current_taints = self.taint_tracker.current_taints(&event.host_session_id);
+            let has_sensitive_taint = current_taints
+                .intersects(Taint::PRIVATE_DATA | Taint::SECRET_MATERIAL | Taint::PRIVILEGED_DATA);
+            if has_sensitive_taint {
+                if let Some(egress_hit) =
+                    crate::egress_intel::inspect_action_for_egress_risk(&event.action)
+                {
+                    if let Some(exc) = check_exception("ARC-EGRESS-001")
+                        .or_else(|| check_approval("ARC-EGRESS-001"))
+                    {
+                        return exc;
+                    }
+                    let explanation = Explanation::new(
+                        format!(
+                            "Tainted egress violation: {} (destination: '{}').",
+                            egress_hit.reason, egress_hit.destination
+                        ),
+                        vec![
+                            "Remove sensitive data from the request or send only to an allowlisted internal endpoint.".to_string(),
+                            "If this destination is intentional, grant a scoped exception with: arc allow --rule ARC-EGRESS-001".to_string(),
+                        ],
+                        Some("https://docs.vexa.ai/arc/policies/ARC-EGRESS-001".to_string()),
+                    );
+                    if cfg.require_approval_rules.contains("ARC-EGRESS-001") {
+                        return Verdict::RequireApproval {
+                            rule: RuleId("ARC-EGRESS-001".to_string()),
+                            explanation,
+                            timeout_secs: 300,
+                            on_timeout: arc_core::verdict::TimeoutAction::Deny,
+                        };
+                    }
+                    return Verdict::Deny {
+                        rule: RuleId("ARC-EGRESS-001".to_string()),
+                        explanation,
+                    };
+                }
+            }
+        }
+
         // 2.2 Standalone Sensitive Path Protection (ARC-FS-001)
         // Protects `.env` (excluding templates like `.env.example`), SSH keys, AWS credentials,
         // PEM/key files, and system credential stores even before untrusted content is ingested.

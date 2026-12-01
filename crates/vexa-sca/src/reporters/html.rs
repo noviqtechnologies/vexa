@@ -495,7 +495,7 @@ pub fn format_html_report(
     <div class="container">
         <header>
             <div>
-                <h1>🛡️ Vexa SCA Security Report</h1>
+                <h1>🛡️ Vexa Security Report</h1>
                 <div style="color: var(--text-muted); font-size: 14px; margin-top: 4px;">Project: <strong>{project_name}</strong> ({manifest_display})</div>
             </div>
             <div class="header-meta">
@@ -678,7 +678,7 @@ mod tests {
         );
 
         assert!(html.contains("<!DOCTYPE html>"));
-        assert!(html.contains("Vexa SCA Security Report"));
+        assert!(html.contains("Vexa Security Report"));
         assert!(html.contains("test-app"));
         assert!(html.contains("Command Injection in lodash"));
         assert!(html.contains("CVE-2021-23337"));

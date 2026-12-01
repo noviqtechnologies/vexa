@@ -357,7 +357,7 @@ fn test_cli_output_files_and_schema_validation() {
     assert!(html_path.exists());
     let html_content = fs::read_to_string(&html_path).unwrap();
     assert!(html_content.contains("<!DOCTYPE html>"));
-    assert!(html_content.contains("Vexa SCA Security Report"));
+    assert!(html_content.contains("Vexa Security Report"));
     assert!(html_content.contains("lodash"));
 
     // 3. Verify CycloneDX SBOM compliance
@@ -659,7 +659,7 @@ fn test_cli_ci_profile_and_step_summary() {
 
     let summary_md = fs::read_to_string(&temp_summary).expect("Failed to read summary");
     assert!(
-        summary_md.contains("Vexa SCA Security Report"),
+        summary_md.contains("Vexa Security Report"),
         "Summary must contain report header"
     );
     assert!(
@@ -1488,7 +1488,7 @@ fn test_cli_vexa_no_step_summary_suppresses_github_step_summary() {
     assert!(ci_enabled_out.status.success());
     let summary_md =
         fs::read_to_string(&temp_summary).expect("GITHUB_STEP_SUMMARY should be written");
-    assert!(summary_md.contains("Vexa SCA Security Report"));
+    assert!(summary_md.contains("Vexa Security Report"));
 
     let _ = fs::remove_file(&temp_summary);
 }

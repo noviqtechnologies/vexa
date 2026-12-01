@@ -1,4 +1,5 @@
 pub mod cache;
+pub mod cna_fallback;
 pub mod cwe_owasp_map;
 pub mod epss;
 pub mod exploit_intel;
@@ -11,4 +12,6 @@ pub mod remediator;
 pub mod sarif_ingestor;
 pub mod sast;
 pub mod secrets;
+pub mod ssvc;
+pub mod symbol_extractor;
 pub mod vuln_scanner;

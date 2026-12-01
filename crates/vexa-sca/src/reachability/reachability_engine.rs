@@ -176,40 +176,46 @@ impl ReachabilityEngine {
 
     fn load_external_vuln_symbols(source_dir: &Path) -> HashMap<String, Vec<String>> {
         let mut map: HashMap<String, Vec<String>> = HashMap::new();
-        let candidate_path = std::env::var("VEXA_VULN_SYMBOLS_PATH")
+        let mut candidate_paths: Vec<PathBuf> = Vec::new();
+        if let Some(env_path) = std::env::var("VEXA_VULN_SYMBOLS_PATH")
             .ok()
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                let global_path =
-                    crate::scanner::paths::default_cache_dir().join("vuln_symbols_v1.json");
-                if global_path.exists() {
-                    global_path
-                } else {
-                    // Read-only backwards-compatible fallback if user pre-placed symbols in repo
-                    source_dir.join(".sca-cache").join("vuln_symbols_v1.json")
-                }
-            });
+        {
+            candidate_paths.push(env_path);
+        } else {
+            let global_path =
+                crate::scanner::paths::default_cache_dir().join("vuln_symbols_v1.json");
+            if global_path.exists() {
+                candidate_paths.push(global_path);
+            }
+            let local_path = source_dir.join(".sca-cache").join("vuln_symbols_v1.json");
+            if local_path.exists() {
+                candidate_paths.push(local_path);
+            }
+        }
 
-        let Ok(raw) = fs::read_to_string(&candidate_path) else {
-            return map;
-        };
-        let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) else {
-            return map;
-        };
-        if let Some(entries) = json.get("entries").and_then(|e| e.as_array()) {
-            for entry in entries {
-                let Some(id) = entry.get("advisory_id").and_then(|v| v.as_str()) else {
-                    continue;
-                };
-                if let Some(syms) = entry.get("symbols").and_then(|v| v.as_array()) {
-                    let collected: Vec<String> = syms
-                        .iter()
-                        .filter_map(|s| s.as_str().map(|x| x.trim().to_string()))
-                        .filter(|s| !s.is_empty())
-                        .collect();
-                    if !collected.is_empty() {
-                        map.entry(id.to_string()).or_default().extend(collected);
+        for candidate_path in candidate_paths {
+            let Ok(raw) = fs::read_to_string(&candidate_path) else {
+                continue;
+            };
+            let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                continue;
+            };
+            if let Some(entries) = json.get("entries").and_then(|e| e.as_array()) {
+                for entry in entries {
+                    let Some(id) = entry.get("advisory_id").and_then(|v| v.as_str()) else {
+                        continue;
+                    };
+                    if let Some(syms) = entry.get("symbols").and_then(|v| v.as_array()) {
+                        let collected: Vec<String> = syms
+                            .iter()
+                            .filter_map(|s| s.as_str().map(|x| x.trim().to_string()))
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        if !collected.is_empty() {
+                            map.entry(id.to_string()).or_default().extend(collected);
+                        }
                     }
                 }
             }

@@ -74,6 +74,9 @@ pub fn format_sarif_report(
             for cwe in &vuln.cwes {
                 tags.push(cwe.clone());
             }
+            if let Some(tax) = vexa_core::ai_taxonomy::map_rule_id(&rule_id) {
+                tags.extend(tax.to_tags());
+            }
 
             let rule_obj = json!({
                 "id": rule_id,

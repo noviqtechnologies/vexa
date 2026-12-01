@@ -103,7 +103,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "arc-cli"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "arc-core",
  "arc-discover",
@@ -131,7 +131,7 @@ dependencies = [
 
 [[package]]
 name = "arc-core"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "bitflags",
  "chrono",
@@ -141,11 +141,12 @@ dependencies = [
  "sha2",
  "thiserror 1.0.69",
  "uuid",
+ "vexa-core",
 ]
 
 [[package]]
 name = "arc-discover"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "arc-core",
  "arc-dlp",
@@ -164,7 +165,7 @@ dependencies = [
 
 [[package]]
 name = "arc-dlp"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "aho-corasick",
  "hex",
@@ -179,7 +180,7 @@ dependencies = [
 
 [[package]]
 name = "arc-firewall"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "arc-core",
  "chrono",
@@ -200,7 +201,7 @@ dependencies = [
 
 [[package]]
 name = "arc-hooks"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "arc-core",
  "arc-dlp",
@@ -222,13 +223,14 @@ dependencies = [
 
 [[package]]
 name = "arc-policy-engine"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "arc-core",
  "arc-dlp",
  "arc-firewall",
  "chrono",
  "hex",
+ "regex",
  "ring",
  "serde",
  "serde_jcs",
@@ -240,7 +242,7 @@ dependencies = [
 
 [[package]]
 name = "arc-telemetry"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "arc-core",
  "arc-dlp",
@@ -580,6 +582,12 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "cvss"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "11147ff68f855ef1b74c07e9b64489d0967baf41047e82505e13f0a96cf41360"
 
 [[package]]
 name = "derive_more"
@@ -2705,7 +2713,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vexa-cli"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "arc-cli",
  "clap",
@@ -2717,9 +2725,12 @@ dependencies = [
 
 [[package]]
 name = "vexa-core"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "aho-corasick",
+ "cvss",
+ "ed25519-dalek",
+ "hex",
  "oxc_allocator",
  "oxc_ast",
  "oxc_ast_visit",
@@ -2729,12 +2740,13 @@ dependencies = [
  "rustpython-parser",
  "serde",
  "serde_json",
+ "sha2",
  "toml",
 ]
 
 [[package]]
 name = "vexa-sca"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "blake3",
  "chrono",
