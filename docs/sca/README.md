@@ -610,8 +610,8 @@ vexa-sca container my-app.tar
 vexa-sca container my-app.tar --json
 vexa-sca container my-app.tar --sarif-file container-sarif.json
 
-# Enforce quality gates on container scanning
-vexa-sca container /var/chroot/alpine --fail-on high
+# Enforce quality gates and stream container facts to Vexa SCA Cloud
+vexa sca container /var/chroot/alpine --fail-on high --upload
 ```
 
 ---
@@ -827,6 +827,10 @@ vexa-sca container [TARGET] [OPTIONS]
 | `--sbom-file <PATH>` | Option | Write SBOM report directly to a file |
 | `--fail-on <LVL>` | Option | Fail scan with exit code 1 if OS package vulnerabilities meet/exceed severity |
 | `--fail-on-licenses <CAT>` | Option | Fail scan with exit code 1 on license risk category |
+| `--upload` | Option | Stream zero-code-retention container scan facts to Vexa SCA Cloud |
+| `--upload-facts` | Option | Export `.vexa.facts.json` and stream scan facts to Vexa SCA Cloud |
+| `--open` | Option | Upload container scan facts and open the Vexa SCA Cloud dashboard |
+| `--api-url <URL>` | Option | Override Vexa SCA Cloud API base URL |
 
 **Examples:**
 ```bash

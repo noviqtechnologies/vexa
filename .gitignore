@@ -24,7 +24,8 @@ misc/
 design/
 outputs/
 completed/
-npm/
+npm/*
+!npm/vexa/
 
 # IDEs & Editors
 .vscode/

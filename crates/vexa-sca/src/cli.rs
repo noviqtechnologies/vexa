@@ -828,6 +828,22 @@ pub enum Commands {
         /// Do not fail scan with exit code 1 when vulnerabilities are found (report-only mode)
         #[arg(long, visible_alias = "report-only")]
         no_fail: bool,
+
+        /// Stream zero-code-retention container scan facts to Vexa SCA Cloud
+        #[arg(long)]
+        upload: bool,
+
+        /// Export .vexa.facts.json and stream scan facts to Vexa SCA Cloud
+        #[arg(long)]
+        upload_facts: bool,
+
+        /// Upload scan facts and open the Vexa SCA Cloud dashboard in your browser
+        #[arg(long)]
+        open: bool,
+
+        /// Override Vexa SCA Cloud API base URL
+        #[arg(long)]
+        api_url: Option<String>,
     },
 
     /// Display scan volume quota and plan usage details (canonical: `vexa usage`)
@@ -3035,6 +3051,10 @@ ignore:
             fail_on,
             fail_on_licenses,
             no_fail,
+            upload,
+            upload_facts,
+            open,
+            api_url,
         } => {
             println!("Scanning container target at {}...", target.display());
             match ContainerScanner::scan_target(&target).await {
@@ -3184,6 +3204,55 @@ ignore:
                             output.license_audit.as_ref(),
                             None,
                         );
+                    }
+
+                    if upload || upload_facts || open {
+                        let facts_payload = crate::cloud::CloudClient::extract_facts(
+                            &output.dep_graph,
+                            &output.scan_result,
+                        );
+                        let facts_dir = if target.is_file() {
+                            target.parent().unwrap_or_else(|| std::path::Path::new("."))
+                        } else {
+                            target.as_path()
+                        };
+                        if let Ok(facts_path) =
+                            crate::cloud::CloudClient::save_facts_file(facts_dir, &facts_payload)
+                        {
+                            if !json && !sarif && !html && sbom.is_none() {
+                                println!(
+                                    "{} Exported Zero-Code-Retention container facts to {}",
+                                    "✔".green().bold(),
+                                    facts_path.display()
+                                );
+                            }
+                        }
+                        match crate::cloud::CloudClient::upload_facts(
+                            &facts_payload,
+                            api_url.as_deref(),
+                        )
+                        .await
+                        {
+                            Ok(sync_res) => {
+                                if !json && !sarif && !html && sbom.is_none() {
+                                    println!(
+                                        "{} Successfully streamed container facts to Vexa SCA Cloud!\n  Dashboard URL: {}",
+                                        "✔".green().bold(),
+                                        sync_res.dashboard_url.cyan().bold()
+                                    );
+                                }
+                                if open {
+                                    crate::cloud::auth::open_browser(&sync_res.dashboard_url);
+                                }
+                            }
+                            Err(e) => {
+                                eprintln!(
+                                    "{} Cloud sync failed: {}",
+                                    "Warning:".yellow().bold(),
+                                    e
+                                );
+                            }
+                        }
                     }
 
                     let gate_opts = QualityGateOptions {

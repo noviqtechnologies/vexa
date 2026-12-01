@@ -1492,3 +1492,31 @@ fn test_cli_vexa_no_step_summary_suppresses_github_step_summary() {
 
     let _ = fs::remove_file(&temp_summary);
 }
+
+#[test]
+fn test_cli_container_help_includes_cloud_upload_flags() {
+    ensure_binaries_built();
+    let bin = get_bin_path("vexa-sca");
+    let out = vexa_cmd(&bin)
+        .args(["container", "--help"])
+        .output()
+        .expect("container --help failed to run");
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("--upload"),
+        "expected --upload in container help"
+    );
+    assert!(
+        stdout.contains("--upload-facts"),
+        "expected --upload-facts in container help"
+    );
+    assert!(
+        stdout.contains("--open"),
+        "expected --open in container help"
+    );
+    assert!(
+        stdout.contains("--api-url"),
+        "expected --api-url in container help"
+    );
+}
