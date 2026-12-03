@@ -36,9 +36,9 @@ Prebuilt native binaries distributed via platform-specific `optionalDependencies
 npm install -g @vexasec/vexa@latest
 vexa --version
 
-# Or run directly without installing
-npx @vexasec/vexa@latest sca scan
-npx @vexasec/vexa@latest arc audit
+# Or run directly without installing (inside your repo, or pass a path)
+npx @vexasec/vexa@latest sca scan [path/to/repo]
+npx @vexasec/vexa@latest arc audit [--path path/to/repo]
 ```
 
 <details>
@@ -145,7 +145,7 @@ Vexa uses a 3-tier CLI layout designed for clarity and multi-product growth:
 | :--- | :--- |
 | `vexa arc setup` | One-command workstation onboarding (Device Flow login, IDE hooks, signed policy sync) |
 | `vexa arc init` | Project onboarding: create `.arc/policy.json`, install IDE hooks, and run baseline audit |
-| `vexa arc audit [--workstation]` | Zero-touch AI & MCP asset discovery across repos and developer workstations |
+| `vexa arc audit [--path <path>] [--workstation]` | Zero-touch AI & MCP asset discovery across repos and developer workstations |
 | `vexa arc bom` | Export CycloneDX v1.6 AI-BOM |
 | `vexa arc scan-secrets` | Scan files, directories, or stdin for leaked credentials with optional redaction |
 | `vexa arc shield` | Evaluate packages for AI slopsquatting / hallucination and advisories |
