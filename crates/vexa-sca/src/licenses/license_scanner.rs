@@ -759,7 +759,10 @@ impl LicenseScanner {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
         {
-            Some(format!("https://pypi.org/pypi/{}/{}/json", clean_name, clean_ver))
+            Some(format!(
+                "https://pypi.org/pypi/{}/{}/json",
+                clean_name, clean_ver
+            ))
         } else {
             Some(format!("https://pypi.org/pypi/{}/json", clean_name))
         }
@@ -1732,7 +1735,10 @@ mod tests {
 
         let lic_path = mod_dir.join("LICENSE");
         let content = fs::read_to_string(&lic_path).unwrap();
-        assert_eq!(LicenseScanner::detect_license_from_text(&content), Some("MIT"));
+        assert_eq!(
+            LicenseScanner::detect_license_from_text(&content),
+            Some("MIT")
+        );
 
         let _ = fs::remove_dir_all(&temp_cache);
     }

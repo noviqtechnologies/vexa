@@ -207,7 +207,12 @@ pub async fn scan_project(
                 dir_canon
                     .strip_prefix(&project_root_canon)
                     .or_else(|_| dir.strip_prefix(project_dir))
-                    .map(|p| p.to_string_lossy().replace('\\', "/").trim_matches('/').to_string())
+                    .map(|p| {
+                        p.to_string_lossy()
+                            .replace('\\', "/")
+                            .trim_matches('/')
+                            .to_string()
+                    })
                     .unwrap_or_default()
             })
             .collect();
@@ -224,9 +229,7 @@ pub async fn scan_project(
                 if dir_rel.is_empty() {
                     return String::new();
                 }
-                if norm_file == *dir_rel
-                    || norm_file.starts_with(&format!("{}/", dir_rel))
-                {
+                if norm_file == *dir_rel || norm_file.starts_with(&format!("{}/", dir_rel)) {
                     return dir_rel.clone();
                 }
             }

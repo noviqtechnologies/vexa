@@ -647,7 +647,10 @@ groups = ["dev"]
 
     #[test]
     fn test_pep503_normalization_and_lower_bound_resolution() {
-        assert_eq!(PythonRequirementsParser::canonicalize_pep503("PyYAML"), "pyyaml");
+        assert_eq!(
+            PythonRequirementsParser::canonicalize_pep503("PyYAML"),
+            "pyyaml"
+        );
         assert_eq!(
             PythonRequirementsParser::canonicalize_pep503("Flask_SQLAlchemy"),
             "flask-sqlalchemy"
@@ -665,9 +668,13 @@ groups = ["dev"]
             PythonRequirementsParser::extract_lower_bound("~=2.3.0"),
             Some("2.3.0".to_string())
         );
-        assert_eq!(PythonRequirementsParser::extract_lower_bound("<3.0.0"), None);
+        assert_eq!(
+            PythonRequirementsParser::extract_lower_bound("<3.0.0"),
+            None
+        );
 
-        let temp_dir = std::env::temp_dir().join(format!("vexa_test_pep503_{}", std::process::id()));
+        let temp_dir =
+            std::env::temp_dir().join(format!("vexa_test_pep503_{}", std::process::id()));
         let _ = fs::remove_dir_all(&temp_dir);
         fs::create_dir_all(&temp_dir).unwrap();
         let req = temp_dir.join("requirements.txt");
@@ -682,15 +689,21 @@ groups = ["dev"]
         // PyYAML and pyyaml must deduplicate into a single canonical package
         assert_eq!(pkgs.iter().filter(|p| p.name == "pyyaml").count(), 1);
         assert_eq!(
-            pkgs.iter().find(|p| p.name == "flask").map(|p| p.version.as_str()),
+            pkgs.iter()
+                .find(|p| p.name == "flask")
+                .map(|p| p.version.as_str()),
             Some("2.0.1")
         );
         assert_eq!(
-            pkgs.iter().find(|p| p.name == "requests").map(|p| p.version.as_str()),
+            pkgs.iter()
+                .find(|p| p.name == "requests")
+                .map(|p| p.version.as_str()),
             Some("2.26.0")
         );
         assert_eq!(
-            pkgs.iter().find(|p| p.name == "pytest").map(|p| p.version.as_str()),
+            pkgs.iter()
+                .find(|p| p.name == "pytest")
+                .map(|p| p.version.as_str()),
             Some("*")
         );
 

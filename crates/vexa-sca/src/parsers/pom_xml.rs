@@ -313,18 +313,19 @@ impl PomXmlParser {
                         .map(|a| Self::interpolate(&a, properties));
                     let ver =
                         Self::child_text(dep, "version").map(|v| Self::interpolate(&v, properties));
-                    let scope = Self::child_text(dep, "scope")
-                        .map(|s| Self::interpolate(&s, properties));
-                    let dep_type = Self::child_text(dep, "type")
-                        .map(|t| Self::interpolate(&t, properties));
+                    let scope =
+                        Self::child_text(dep, "scope").map(|s| Self::interpolate(&s, properties));
+                    let dep_type =
+                        Self::child_text(dep, "type").map(|t| Self::interpolate(&t, properties));
                     if let (Some(g), Some(a), Some(v)) = (gid, aid, ver) {
-                        if scope.as_deref() == Some("import")
-                            && dep_type.as_deref() == Some("pom")
+                        if scope.as_deref() == Some("import") && dep_type.as_deref() == Some("pom")
                         {
                             if let Some(m2) = Self::m2_repository_dir() {
                                 if let Some(bom_path) = Self::m2_pom_path(&m2, &g, &a, &v) {
                                     if let Ok(bom_content) = fs::read_to_string(&bom_path) {
-                                        if bom_content.len() <= crate::parsers::MAX_MANIFEST_SIZE_BYTES {
+                                        if bom_content.len()
+                                            <= crate::parsers::MAX_MANIFEST_SIZE_BYTES
+                                        {
                                             if let Ok(bom_doc) = Document::parse(&bom_content) {
                                                 let bom_root = bom_doc.root_element();
                                                 let mut bom_props = properties.clone();
@@ -730,7 +731,8 @@ mod tests {
 
     #[test]
     fn test_spring_boot_parent_version_inheritance_and_safe_coords() {
-        let temp_dir = std::env::temp_dir().join(format!("vexa_test_sb_parent_{}", std::process::id()));
+        let temp_dir =
+            std::env::temp_dir().join(format!("vexa_test_sb_parent_{}", std::process::id()));
         fs::create_dir_all(&temp_dir).unwrap();
         let pom_path = temp_dir.join("pom.xml");
         fs::write(
@@ -764,7 +766,9 @@ mod tests {
 
         assert!(!PomXmlParser::is_safe_coord_segment("../evil"));
         assert!(!PomXmlParser::is_safe_coord_segment("a/b"));
-        assert!(PomXmlParser::is_safe_coord_segment("org.springframework.boot"));
+        assert!(PomXmlParser::is_safe_coord_segment(
+            "org.springframework.boot"
+        ));
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

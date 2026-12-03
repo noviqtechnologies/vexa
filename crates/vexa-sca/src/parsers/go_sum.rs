@@ -496,7 +496,10 @@ require (
 
         let graph = GoLockParser::parse(&temp_dir).expect("should parse go.mod");
         let pkgs = graph.get_all_pkgs();
-        let crypto = pkgs.iter().find(|p| p.name == "golang.org/x/crypto").unwrap();
+        let crypto = pkgs
+            .iter()
+            .find(|p| p.name == "golang.org/x/crypto")
+            .unwrap();
         let text = pkgs.iter().find(|p| p.name == "golang.org/x/text").unwrap();
 
         assert!(!graph.is_transitive(&crypto.id));

@@ -517,10 +517,7 @@ impl CargoLockParser {
         let mut collect_opt = |tbl: Option<&toml::map::Map<String, toml::Value>>| {
             let Some(t) = tbl else { return };
             for (k, v) in t {
-                if v.get("optional")
-                    .and_then(|o| o.as_bool())
-                    .unwrap_or(false)
-                {
+                if v.get("optional").and_then(|o| o.as_bool()).unwrap_or(false) {
                     let pkg_name = v
                         .get("package")
                         .and_then(|p| p.as_str())

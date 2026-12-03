@@ -235,7 +235,8 @@ impl DepGraph {
                     // Direct children of a subproject root are direct dependencies of that subproject
                     for sub_dep_id in &n.deps {
                         if let Some(sub_n) = self.nodes.get(sub_dep_id) {
-                            if sub_n.info.scope != "indirect" && sub_n.info.scope != "subproject_root"
+                            if sub_n.info.scope != "indirect"
+                                && sub_n.info.scope != "subproject_root"
                             {
                                 direct_dep_pkg_ids.insert(sub_n.pkg_id.clone());
                             }
@@ -418,7 +419,14 @@ impl DepGraph {
                 break;
             }
             if !visited.contains(node_id) {
-                self.find_cycles_dfs(node_id, &mut visited, &mut in_stack, &mut stack, &mut cycles, max_cycles);
+                self.find_cycles_dfs(
+                    node_id,
+                    &mut visited,
+                    &mut in_stack,
+                    &mut stack,
+                    &mut cycles,
+                    max_cycles,
+                );
             }
         }
 

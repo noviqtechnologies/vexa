@@ -1536,9 +1536,26 @@ impl LocalSupplyChainAnalyzer {
         // Ecosystem-specific popular targets that should not trigger cross-ecosystem false positives
         // (e.g. npm `touch` vs PyPI `torch`).
         const PYPI_ONLY_POPULAR: &[&str] = &[
-            "torch", "pip", "numpy", "scipy", "pandas", "django", "flask", "fastapi", "pytest",
-            "pydantic", "requests", "urllib3", "boto3", "botocore", "setuptools", "wheel",
-            "pillow", "cryptography", "sqlalchemy", "celery",
+            "torch",
+            "pip",
+            "numpy",
+            "scipy",
+            "pandas",
+            "django",
+            "flask",
+            "fastapi",
+            "pytest",
+            "pydantic",
+            "requests",
+            "urllib3",
+            "boto3",
+            "botocore",
+            "setuptools",
+            "wheel",
+            "pillow",
+            "cryptography",
+            "sqlalchemy",
+            "celery",
         ];
         let is_npm = ecosystem.eq_ignore_ascii_case("npm");
 
@@ -1555,14 +1572,14 @@ impl LocalSupplyChainAnalyzer {
             "regex", "debug", "http", "core", "utils", "test", "cli", "dom", "node", "json",
             "yaml", "xml", "url", "path", "fs", "io", "net", "tls", "ssl", "auth", "jwt", "sql",
             "db", "log", "err", "time", "date", "math", "rand", "hash", "hex", "utf8", "tar",
-            "zip", "css", "html", "ast", "wasm", "rpc", "grpc", "sys", "env", "fmt", "os",
-            "glob", "bytes", "stream", "buffer", "cache", "store", "queue", "stack", "graph",
-            "tree", "parse", "token", "match", "clone", "merge", "fetch", "proxy", "watch",
-            "serve", "build", "lint", "types", "color", "style", "theme", "icons", "fonts",
-            "chart", "table", "modal", "input", "forms", "check", "guard", "route", "hooks",
-            "state", "props", "event", "async", "retry", "limit", "delay", "timer", "clock",
-            "count", "index", "range", "slice", "chunk", "split", "clean", "strip", "trim",
-            "files", "paths", "spawn", "shell", "pipes", "ports", "hosts", "quote",
+            "zip", "css", "html", "ast", "wasm", "rpc", "grpc", "sys", "env", "fmt", "os", "glob",
+            "bytes", "stream", "buffer", "cache", "store", "queue", "stack", "graph", "tree",
+            "parse", "token", "match", "clone", "merge", "fetch", "proxy", "watch", "serve",
+            "build", "lint", "types", "color", "style", "theme", "icons", "fonts", "chart",
+            "table", "modal", "input", "forms", "check", "guard", "route", "hooks", "state",
+            "props", "event", "async", "retry", "limit", "delay", "timer", "clock", "count",
+            "index", "range", "slice", "chunk", "split", "clean", "strip", "trim", "files",
+            "paths", "spawn", "shell", "pipes", "ports", "hosts", "quote",
         ];
 
         // 1. Homoglyph / confusable normalization
@@ -1664,9 +1681,8 @@ fn contains_bare_call(code: &str, fn_name: &str) -> bool {
     while let Some(rel) = code[start..].find(&needle) {
         let idx = start + rel;
         let prev_char = code[..idx].chars().next_back();
-        let is_qualified_or_ident = prev_char.is_some_and(|c| {
-            c == '.' || c.is_ascii_alphanumeric() || c == '_' || c == '$'
-        });
+        let is_qualified_or_ident = prev_char
+            .is_some_and(|c| c == '.' || c.is_ascii_alphanumeric() || c == '_' || c == '$');
         if !is_qualified_or_ident {
             return true;
         }
@@ -1851,11 +1867,8 @@ mod tests {
             "Expected scope confusion package 'evil-lodash' to trigger SC-010"
         );
 
-        let mal = LocalSupplyChainAnalyzer::check_package(
-            "org.tukaani:xz",
-            "1.9.2-malicious",
-            "Maven",
-        );
+        let mal =
+            LocalSupplyChainAnalyzer::check_package("org.tukaani:xz", "1.9.2-malicious", "Maven");
         assert!(
             mal.iter()
                 .any(|f| f.rule_id == "SC-020" && f.severity == SeverityLevel::Critical),
@@ -2148,7 +2161,10 @@ jobs:
 
     #[test]
     fn test_sc003_ignores_method_eval_but_flags_bare_eval() {
-        assert!(!contains_bare_call("output = ImageMath.eval(expression)", "eval"));
+        assert!(!contains_bare_call(
+            "output = ImageMath.eval(expression)",
+            "eval"
+        ));
         assert!(!contains_bare_call("model.eval()", "eval"));
         assert!(contains_bare_call("output = eval(expression)", "eval"));
         assert!(contains_bare_call("eval(user_input)", "eval"));
