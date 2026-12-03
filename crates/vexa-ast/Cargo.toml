@@ -1,0 +1,23 @@
+[package]
+name = "vexa-ast"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Feature-gated, sans-I/O pure-Rust AST analyzers (JS/TS via oxc, Python via rustpython-parser, Go) and AST comment/docstring context suppression shared across vexa-sca, vexa-arc, and vexa-sca-cloud."
+
+[features]
+default = ["js", "python", "go", "context"]
+js = ["dep:oxc_allocator", "dep:oxc_parser", "dep:oxc_ast", "dep:oxc_span", "dep:oxc_ast_visit"]
+python = ["dep:rustpython-parser"]
+go = []
+context = ["js", "python"]
+
+[dependencies]
+serde = { workspace = true }
+oxc_allocator = { workspace = true, optional = true }
+oxc_parser = { workspace = true, optional = true }
+oxc_ast = { workspace = true, optional = true }
+oxc_span = { workspace = true, optional = true }
+oxc_ast_visit = { workspace = true, optional = true }
+rustpython-parser = { workspace = true, optional = true }

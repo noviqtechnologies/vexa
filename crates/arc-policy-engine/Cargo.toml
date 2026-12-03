@@ -6,6 +6,7 @@ authors.workspace = true
 license.workspace = true
 
 [dependencies]
+vexa-schema = { workspace = true }
 arc-core = { path = "../arc-core" }
 arc-dlp = { path = "../arc-dlp" }
 arc-firewall = { path = "../arc-firewall" }

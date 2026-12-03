@@ -3,22 +3,12 @@ name = "vexa-core"
 version.workspace = true
 edition = "2021"
 authors = ["Noviq Technologies <support@vexasec.io>"]
-description = "Shared pure-Rust core security engine (CVSS v3/v4, OpenSSF MAL-* malware intel, Python lockfile graphs, single-pass JS/TS AST reachability) used by vexa-sca, vexa-arc, and vexa-sca-cloud."
+description = "Thin backwards-compatibility facade re-exporting vexa-schema, vexa-ast, vexa-secrets, vexa-sca-engine, and vexa-fs."
 license = "Apache-2.0"
 
 [dependencies]
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-toml = "0.8"
-aho-corasick = "1.1"
-regex = "1.10"
-cvss = "3.0.0"
-ed25519-dalek = { workspace = true }
-sha2 = { workspace = true }
-hex = { workspace = true }
-oxc_allocator = "0.155.0"
-oxc_parser = "0.155.0"
-oxc_ast = "0.155.0"
-oxc_span = "0.155.0"
-oxc_ast_visit = "0.155.0"
-rustpython-parser = "0.4.0"
+vexa-schema = { workspace = true }
+vexa-ast = { workspace = true }
+vexa-secrets = { workspace = true }
+vexa-sca-engine = { workspace = true }
+vexa-fs = { workspace = true }

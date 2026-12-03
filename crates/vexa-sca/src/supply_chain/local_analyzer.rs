@@ -1714,22 +1714,7 @@ fn is_ignored_scan_dir(name: &str) -> bool {
 }
 
 pub fn compute_shannon_entropy(s: &str) -> f64 {
-    if s.is_empty() {
-        return 0.0;
-    }
-    let mut counts = [0usize; 256];
-    for b in s.bytes() {
-        counts[b as usize] += 1;
-    }
-    let len = s.len() as f64;
-    let mut entropy = 0.0;
-    for &count in &counts {
-        if count > 0 {
-            let p = (count as f64) / len;
-            entropy -= p * p.log2();
-        }
-    }
-    entropy
+    vexa_core::entropy::shannon_entropy(s.as_bytes())
 }
 
 #[allow(clippy::needless_range_loop)]

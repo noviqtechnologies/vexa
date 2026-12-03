@@ -72,6 +72,47 @@ impl LineIndex {
     }
 }
 
+/// Per-package projection of `analyze_python_single_pass` for targeted call-site queries.
+#[derive(Debug, Default, Clone)]
+pub struct PyFileAnalysis {
+    pub is_imported: bool,
+    pub call_sites: Vec<(usize, String, String, bool)>,
+    pub has_unresolved_dynamic: bool,
+    pub parse_failed: bool,
+}
+
+/// Analyzes a Python file for a specific package and optional target symbols using the
+/// unified single-pass AST engine.
+pub fn analyze_python_file(
+    source: &str,
+    pkg_name: &str,
+    target_functions: Option<&[String]>,
+) -> PyFileAnalysis {
+    let facts = analyze_python_single_pass(source);
+    let norm_pkg = normalize_python_module(pkg_name);
+    let is_imported = facts.imported_packages.contains_key(&norm_pkg);
+    let mut call_sites: Vec<(usize, String, String, bool)> = Vec::new();
+
+    for cs in facts.call_sites {
+        if cs.package == norm_pkg {
+            let is_specific = match target_functions {
+                Some(targets) if !targets.is_empty() => targets
+                    .iter()
+                    .any(|t| t.eq_ignore_ascii_case(&cs.symbol) || cs.symbol.ends_with(t)),
+                _ => true,
+            };
+            call_sites.push((cs.line, cs.snippet, cs.symbol, is_specific));
+        }
+    }
+
+    PyFileAnalysis {
+        is_imported,
+        call_sites,
+        has_unresolved_dynamic: facts.has_unresolved_dynamic,
+        parse_failed: facts.parse_failed,
+    }
+}
+
 /// Parses a Python 3 source buffer **once** with `rustpython-parser` and extracts
 /// all external imports, relative local imports, call sites, and dynamic-execution flags.
 pub fn analyze_python_single_pass(source: &str) -> PyAstFacts {

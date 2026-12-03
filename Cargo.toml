@@ -1,6 +1,11 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/vexa-schema",
+    "crates/vexa-ast",
+    "crates/vexa-secrets",
+    "crates/vexa-sca-engine",
+    "crates/vexa-fs",
     "crates/vexa-core",
     "crates/vexa-sca",
     "crates/arc-core",
@@ -15,7 +20,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.12.0"
+version = "1.13.0"
 edition = "2021"
 authors = ["Noviq Technologies <contact@vexasec.io>"]
 license = "Apache-2.0"
@@ -24,9 +29,13 @@ license = "Apache-2.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde_jcs = "0.2"
+serde_yaml = "0.9"
+toml = "0.8"
 sha2 = "0.11"
+blake3 = "1.5"
 ring = "0.17.14"
 ed25519-dalek = { version = "3.0", default-features = false, features = ["fast", "zeroize"] }
+zeroize = { version = "1.8", features = ["derive"] }
 uuid = { version = "1.10", features = ["v4", "v7", "serde"] }
 bitflags = { version = "2.6", features = ["serde"] }
 aho-corasick = "1.1"
@@ -38,5 +47,24 @@ chrono = { version = "0.4", features = ["serde"] }
 hex = "0.4"
 ignore = "0.4"
 libc = "0.2"
+semver = "1.0"
+cvss = "3.0.0"
+walkdir = "2.5"
+roxmltree = "0.20"
+colored = "2.1"
+tar = "0.4"
+flate2 = "1.0"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+oxc_allocator = "0.155.0"
+oxc_parser = "0.155.0"
+oxc_ast = "0.155.0"
+oxc_span = "0.155.0"
+oxc_ast_visit = "0.155.0"
+rustpython-parser = "0.4.0"
+vexa-schema = { path = "crates/vexa-schema" }
+vexa-ast = { path = "crates/vexa-ast" }
+vexa-secrets = { path = "crates/vexa-secrets" }
+vexa-sca-engine = { path = "crates/vexa-sca-engine" }
+vexa-fs = { path = "crates/vexa-fs" }
 vexa-core = { path = "crates/vexa-core" }
 vexa-sca = { path = "crates/vexa-sca" }

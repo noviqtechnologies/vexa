@@ -133,6 +133,17 @@ jobs:
       - name: Run cargo audit
         run: cargo audit
 
+      - name: Install cargo-deny and cargo-machete
+        run: |
+          cargo install cargo-deny --locked
+          cargo install cargo-machete --locked
+
+      - name: Run cargo deny
+        run: cargo deny check
+
+      - name: Check for unused dependencies (cargo-machete)
+        run: cargo machete
+
   # ── 4. Unsafe Code Policy Gate ────────────────────────────────────────────
   forbid-unsafe:
     name: Verify unsafe_code policy
@@ -146,7 +157,7 @@ jobs:
       - name: Check forbid(unsafe_code) on pure crates
         run: |
           # Pure crates (no libc/WinAPI): must use #![forbid(unsafe_code)]
-          FORBID_CRATES="crates/vexa-core crates/vexa-sca crates/vexa-cli crates/arc-core crates/arc-dlp crates/arc-discover crates/arc-telemetry"
+          FORBID_CRATES="crates/vexa-schema crates/vexa-ast crates/vexa-secrets crates/vexa-sca-engine crates/vexa-fs crates/vexa-core crates/vexa-sca crates/vexa-cli crates/arc-core crates/arc-dlp crates/arc-discover crates/arc-telemetry"
           for crate_dir in $FORBID_CRATES; do
             src="$crate_dir/src/lib.rs"
             [ ! -f "$src" ] && src="$crate_dir/src/main.rs"
@@ -156,6 +167,16 @@ jobs:
             fi
           done
           echo "All pure crates have #![forbid(unsafe_code)] ✓"
+
+      - name: Enforce Sans-I/O boundary on shared pure crates
+        run: |
+          for crate_dir in crates/vexa-schema crates/vexa-ast crates/vexa-secrets crates/vexa-sca-engine; do
+            if grep -rnE 'std::fs|std::process::Command|reqwest' "$crate_dir/src"; then
+              echo "::error::Sans-I/O violation in $crate_dir/src — shared pure crates must not perform disk, subprocess, or HTTP I/O"
+              exit 1
+            fi
+          done
+          echo "All shared pure crates are strictly Sans-I/O ✓"
 
       - name: Check deny(unsafe_code) on mixed crates (libc/WinAPI)
         run: |

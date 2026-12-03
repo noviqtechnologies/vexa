@@ -13,6 +13,178 @@ pub struct SecretFinding {
     pub snippet: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SecretRuleMeta {
+    pub detector: &'static str,
+    pub cwe: &'static str,
+    pub title: &'static str,
+    pub severity: &'static str,
+    pub sink_symbol: &'static str,
+    pub remediation: &'static str,
+}
+
+/// Masks any raw secret value (`abc...xyz` -> `abc***REDACTED***xyz`) so raw credentials
+/// are never persisted in reports or facts payloads.
+pub fn mask_secret(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() <= 8 {
+        "***REDACTED_SECRET***".to_string()
+    } else {
+        let prefix: String = trimmed.chars().take(4).collect();
+        let suffix: String = trimmed
+            .chars()
+            .rev()
+            .take(3)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        format!("{prefix}***REDACTED***{suffix}")
+    }
+}
+
+/// Canonical metadata for every built-in `SecretScanEngine` detector ID.
+pub fn detector_metadata(detector: &str) -> SecretRuleMeta {
+    match detector {
+        "SEC-AWS-001" => SecretRuleMeta {
+            detector: "SEC-AWS-001",
+            cwe: "CWE-798",
+            title: "Hardcoded AWS Access Key ID",
+            severity: "CRITICAL",
+            sink_symbol: "AWS_ACCESS_KEY_ID",
+            remediation: "Revoke this AWS key in IAM immediately and load credentials from IAM roles or environment variables.",
+        },
+        "SEC-AWS-002" => SecretRuleMeta {
+            detector: "SEC-AWS-002",
+            cwe: "CWE-798",
+            title: "Hardcoded AWS Secret Access Key",
+            severity: "CRITICAL",
+            sink_symbol: "AWS_SECRET_ACCESS_KEY",
+            remediation: "Revoke this AWS secret in IAM immediately and load credentials from IAM roles or a secret manager.",
+        },
+        "SEC-AWS-003" => SecretRuleMeta {
+            detector: "SEC-AWS-003",
+            cwe: "CWE-798",
+            title: "Hardcoded AWS Session Key ID",
+            severity: "CRITICAL",
+            sink_symbol: "AWS_SESSION_KEY_ID",
+            remediation: "Rotate the temporary AWS session credentials immediately and never commit credentials to source.",
+        },
+        "SEC-GTH-001" => SecretRuleMeta {
+            detector: "SEC-GTH-001",
+            cwe: "CWE-798",
+            title: "Hardcoded GitHub Personal Access Token",
+            severity: "CRITICAL",
+            sink_symbol: "GITHUB_TOKEN",
+            remediation: "Revoke this GitHub token in Developer Settings and use GitHub Actions secrets instead.",
+        },
+        "SEC-GTH-002" => SecretRuleMeta {
+            detector: "SEC-GTH-002",
+            cwe: "CWE-798",
+            title: "Hardcoded GitHub Fine-Grained Token",
+            severity: "CRITICAL",
+            sink_symbol: "GITHUB_TOKEN",
+            remediation: "Revoke this fine-grained GitHub token immediately and inject it via a secret manager.",
+        },
+        "SEC-ANT-001" => SecretRuleMeta {
+            detector: "SEC-ANT-001",
+            cwe: "CWE-798",
+            title: "Hardcoded Anthropic API Key",
+            severity: "CRITICAL",
+            sink_symbol: "ANTHROPIC_API_KEY",
+            remediation: "Rotate this Anthropic API key immediately and inject it via runtime secret management.",
+        },
+        "SEC-OAI-001" => SecretRuleMeta {
+            detector: "SEC-OAI-001",
+            cwe: "CWE-798",
+            title: "Hardcoded OpenAI API Key",
+            severity: "CRITICAL",
+            sink_symbol: "OPENAI_API_KEY",
+            remediation: "Rotate this OpenAI API key immediately and inject it via runtime secret management.",
+        },
+        "SEC-SLK-001" => SecretRuleMeta {
+            detector: "SEC-SLK-001",
+            cwe: "CWE-798",
+            title: "Hardcoded Slack Bot Token",
+            severity: "CRITICAL",
+            sink_symbol: "SLACK_BOT_TOKEN",
+            remediation: "Revoke this Slack token in your workspace app settings and load it from environment secrets.",
+        },
+        "SEC-PRV-001" => SecretRuleMeta {
+            detector: "SEC-PRV-001",
+            cwe: "CWE-798",
+            title: "Hardcoded Cryptographic Private Key",
+            severity: "CRITICAL",
+            sink_symbol: "PRIVATE_KEY_HEADER",
+            remediation: "Remove the private key from version control, rotate the keypair, and load keys from a secure vault.",
+        },
+        "SEC-JWT-001" => SecretRuleMeta {
+            detector: "SEC-JWT-001",
+            cwe: "CWE-798",
+            title: "Hardcoded JSON Web Token (JWT)",
+            severity: "HIGH",
+            sink_symbol: "JWT_TOKEN",
+            remediation: "Remove hardcoded JWT tokens from source code and mint short-lived tokens dynamically at runtime.",
+        },
+        "SEC-STP-001" => SecretRuleMeta {
+            detector: "SEC-STP-001",
+            cwe: "CWE-798",
+            title: "Hardcoded Live Stripe Secret Key",
+            severity: "CRITICAL",
+            sink_symbol: "STRIPE_SECRET_KEY",
+            remediation: "Roll this live Stripe key immediately and inject it via runtime secret management.",
+        },
+        "SEC-GCP-001" => SecretRuleMeta {
+            detector: "SEC-GCP-001",
+            cwe: "CWE-798",
+            title: "Hardcoded Google Cloud API Key",
+            severity: "HIGH",
+            sink_symbol: "GCP_API_KEY",
+            remediation: "Restrict or rotate this Google Cloud API key in IAM and inject it via environment secrets.",
+        },
+        "SEC-PYP-001" => SecretRuleMeta {
+            detector: "SEC-PYP-001",
+            cwe: "CWE-798",
+            title: "Hardcoded PyPI Upload Token",
+            severity: "CRITICAL",
+            sink_symbol: "PYPI_TOKEN",
+            remediation: "Revoke this PyPI token immediately and switch to OIDC Trusted Publishing.",
+        },
+        "SEC-NPM-001" => SecretRuleMeta {
+            detector: "SEC-NPM-001",
+            cwe: "CWE-798",
+            title: "Hardcoded npm Access Token",
+            severity: "CRITICAL",
+            sink_symbol: "NPM_TOKEN",
+            remediation: "Revoke this npm token immediately and switch to OIDC Trusted Publishing or CI secrets.",
+        },
+        "SEC-URI-001" => SecretRuleMeta {
+            detector: "SEC-URI-001",
+            cwe: "CWE-798",
+            title: "Hardcoded Database URI with Embedded Credentials",
+            severity: "CRITICAL",
+            sink_symbol: "DATABASE_URL",
+            remediation: "Rotate the database credentials and inject DATABASE_URL via environment variables or a secret manager.",
+        },
+        "SEC-VXA-001" => SecretRuleMeta {
+            detector: "SEC-VXA-001",
+            cwe: "CWE-798",
+            title: "Hardcoded Security Scanner API Token",
+            severity: "HIGH",
+            sink_symbol: "SECURITY_API_TOKEN",
+            remediation: "Revoke this scanner API token immediately and inject it via CI secrets.",
+        },
+        _ => SecretRuleMeta {
+            detector: "SEC-UNK-001",
+            cwe: "CWE-798",
+            title: "Hardcoded Credential or Secret",
+            severity: "HIGH",
+            sink_symbol: "HARDCODED_SECRET",
+            remediation: "Revoke the credential and load secrets from environment variables or a secret vault.",
+        },
+    }
+}
+
 pub struct SecretScanEngine {
     ac: AhoCorasick,
     ac_ci: AhoCorasick,
@@ -31,6 +203,7 @@ pub struct SecretScanEngine {
     regex_pypi: Regex,
     regex_npm: Regex,
     regex_db_uri: Regex,
+    regex_vexa_token: Regex,
 }
 
 impl Default for SecretScanEngine {
@@ -61,6 +234,9 @@ impl SecretScanEngine {
             "mysql://",
             "mongodb://",
             "redis://",
+            "vexasec_",
+            "vexa_pat_",
+            "sktsec_",
         ];
 
         let ac = AhoCorasick::builder()
@@ -92,6 +268,7 @@ impl SecretScanEngine {
             regex_pypi: Regex::new(r"\bpypi-[A-Za-z0-9_-]{50,}\b").unwrap(),
             regex_npm: Regex::new(r"\bnpm_[A-Za-z0-9]{36}\b").unwrap(),
             regex_db_uri: Regex::new(r#"\b(?:postgres|postgresql|mysql|mongodb|redis)://[A-Za-z0-9_.-]+:[^@\s"']+@[A-Za-z0-9_.-]+"#).unwrap(),
+            regex_vexa_token: Regex::new(r"\b(?:vexasec_[A-Za-z0-9_\-]{16,}|vexa_pat_[A-Za-z0-9_\-]{16,}|sktsec_[A-Za-z0-9_\-]{16,})\b").unwrap(),
         }
     }
 
@@ -291,8 +468,44 @@ impl SecretScanEngine {
             });
         }
 
+        // Security Scanner API Tokens (Vexa / Socket)
+        for mat in self.regex_vexa_token.find_iter(text) {
+            findings.push(SecretFinding {
+                detector: "SEC-VXA-001",
+                start: mat.start(),
+                end: mat.end(),
+                confidence: 95,
+                snippet: mask_secret(mat.as_str()),
+            });
+        }
+
         // Sort by start position
         findings.sort_by_key(|f| f.start);
+        findings
+    }
+
+    /// Scans `text` and, when the `ast-context` feature is enabled and `ext` identifies a
+    /// supported language (`js`, `jsx`, `ts`, `tsx`, `mjs`, `cjs`, `py`, `pyw`), suppresses
+    /// matches that occur purely inside comments or docstrings.
+    pub fn scan_with_context(&self, text: &str, ext: Option<&str>) -> Vec<SecretFinding> {
+        let findings = self.scan(text.as_bytes());
+        #[cfg(feature = "ast-context")]
+        {
+            let lang = ext.and_then(|e| match e.to_ascii_lowercase().as_str() {
+                "py" | "pyw" => Some(vexa_ast::context::AstContextLang::Python),
+                "ts" | "tsx" | "mts" | "cts" => Some(vexa_ast::context::AstContextLang::TypeScript),
+                "js" | "jsx" | "mjs" | "cjs" => Some(vexa_ast::context::AstContextLang::JavaScript),
+                _ => None,
+            });
+            if let Some(lang) = lang {
+                return findings
+                    .into_iter()
+                    .filter(|f| vexa_ast::context::offset_allows_match(lang, text, f.start, 4))
+                    .collect();
+            }
+        }
+        #[cfg(not(feature = "ast-context"))]
+        let _ = ext;
         findings
     }
 }
@@ -368,6 +581,29 @@ mod tests {
         assert!(
             findings.iter().any(|f| f.detector == "SEC-AWS-002"),
             "Uppercase AWS_SECRET_ACCESS_KEY must be detected even without AKIA prefix"
+        );
+    }
+
+    #[test]
+    fn test_vexa_token_detector_metadata_and_crlf_ast_suppression() {
+        let engine = SecretScanEngine::new();
+        let token = concat!("vexa_pat_", "AbCdEfGhIjKlMnOpQrStUvWx");
+        let code = format!("// {token}\r\nconst live = \"{token}\";\r\n");
+
+        let raw_findings = engine.scan(code.as_bytes());
+        assert_eq!(raw_findings.len(), 2);
+        assert_eq!(raw_findings[0].detector, "SEC-VXA-001");
+        assert_eq!(
+            detector_metadata("SEC-VXA-001").title,
+            "Hardcoded Security Scanner API Token"
+        );
+        assert!(mask_secret(token).contains("***REDACTED***"));
+
+        let ctx_findings = engine.scan_with_context(&code, Some("ts"));
+        assert_eq!(
+            ctx_findings.len(),
+            1,
+            "commented token must be suppressed by AST context while live token is kept"
         );
     }
 }

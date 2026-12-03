@@ -195,6 +195,15 @@ Every PR must update the relevant docs **before** merge:
 
 ---
 
+## Release & Dependency Hygiene Policy
+
+- **Immutable Git Tags:** Never force-move a published release tag (e.g. `v1.12.0`). Always cut a new patch tag (`v1.12.1`) so downstream lockfiles (`vexa-sca-cloud`) remain reproducible.
+- **Automated `vexa-sca-cloud` Sync:** `.github/workflows/release.yml` dispatches `vexa-core-release` to `vexa-sca-cloud` once release artifacts are verified (requires `secrets.CLOUD_REPO_DISPATCH_TOKEN` with `contents:write` on the cloud repo).
+- **Centralized Workspace Dependencies:** Shared crate versions (`oxc_*`, `rustpython-parser`, `serde`, `toml`, `regex`, `cvss`, etc.) belong in root `Cargo.toml` under `[workspace.dependencies]`.
+- **CI Hygiene Gates:** Every PR runs `cargo audit`, `cargo deny check` (`deny.toml`), `cargo machete` (zero unused dependencies), and `#![forbid(unsafe_code)]` enforcement on pure crates.
+
+---
+
 ## Security Vulnerabilities
 
 > [!CAUTION]

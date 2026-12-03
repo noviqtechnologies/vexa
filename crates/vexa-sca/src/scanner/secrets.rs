@@ -20,25 +20,7 @@ struct SecretRule {
 /// and aggressively masks every matched credential before storing it in `CodeFinding`.
 pub struct SecretScanner;
 
-/// Masks any raw secret value (`abc...xyz` -> `abc***REDACTED***xyz`) so raw credentials
-/// are NEVER stored in memory structs, CLI JSON reports, or `.vexa.facts.json`.
-pub fn mask_secret(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.len() <= 8 {
-        "***REDACTED_SECRET***".to_string()
-    } else {
-        let prefix: String = trimmed.chars().take(4).collect();
-        let suffix: String = trimmed
-            .chars()
-            .rev()
-            .take(3)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        format!("{}***REDACTED***{}", prefix, suffix)
-    }
-}
+pub use vexa_secrets::mask_secret;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SecretCoverage {

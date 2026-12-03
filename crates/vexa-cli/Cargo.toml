@@ -12,7 +12,6 @@ path = "src/main.rs"
 
 [dependencies]
 arc-cli = { path = "../arc-cli" }
-vexa-core = { workspace = true }
 vexa-sca = { workspace = true }
 clap = { workspace = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

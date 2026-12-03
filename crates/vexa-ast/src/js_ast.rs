@@ -131,6 +131,83 @@ pub struct SinglePassFileAnalysis {
     pub package_call_sites: HashMap<String, Vec<(usize, String, String, bool)>>,
 }
 
+/// Compact single-pass JS/TS import & call-site facts (used by ephemeral cloud scanning).
+#[derive(Debug, Clone, Default)]
+pub struct JsAstFacts {
+    /// External package name -> 1-based line number of first import/require.
+    pub imported_packages: HashMap<String, usize>,
+    /// `(package_name, symbol_name)` -> 1-based line number of first call site.
+    pub called_symbols: HashMap<(String, String), usize>,
+    pub has_unresolved_dynamic: bool,
+    pub parse_failed: bool,
+}
+
+/// Normalizes a JS/TS module specifier (`@scope/pkg/sub` -> `@scope/pkg`, `lodash/merge` -> `lodash`).
+pub fn normalize_js_pkg_specifier(spec: &str) -> String {
+    let clean = spec.trim().trim_matches('\'').trim_matches('"');
+    if clean.starts_with('@') {
+        let parts: Vec<&str> = clean.split('/').collect();
+        if parts.len() >= 2 {
+            return format!("{}/{}", parts[0], parts[1]);
+        }
+    }
+    clean.split('/').next().unwrap_or(clean).to_string()
+}
+
+/// Determines the `oxc_span::SourceType` from a file extension (`js`, `jsx`, `ts`, `tsx`, `mjs`, `cjs`).
+pub fn source_type_for_ext(ext: &str) -> SourceType {
+    match ext.to_ascii_lowercase().as_str() {
+        "ts" | "mts" | "cts" => SourceType::ts(),
+        "tsx" => SourceType::tsx(),
+        "jsx" => SourceType::jsx(),
+        "cjs" => SourceType::cjs(),
+        _ => SourceType::mjs(),
+    }
+}
+
+/// Parses a JS/TS source buffer **once** using the full-featured `analyze_file_single_pass`
+/// engine (constant folding, `createRequire`, re-exports, dynamic constructs) and projects
+/// into compact `JsAstFacts`.
+pub fn analyze_js_ts_single_pass(source: &str, ext: &str) -> JsAstFacts {
+    let sp = analyze_file_single_pass(source, source_type_for_ext(ext));
+    let mut imported_packages: HashMap<String, usize> = HashMap::new();
+    let mut called_symbols: HashMap<(String, String), usize> = HashMap::new();
+
+    for state in &sp.general.import_states {
+        if let ImportResolutionState::LiteralPackageSpecifier(pkg)
+        | ImportResolutionState::ResolvedConstantSpecifier(pkg) = state
+        {
+            imported_packages.entry(pkg.clone()).or_insert(1);
+        }
+    }
+
+    for (pkg, sites) in &sp.package_call_sites {
+        for (line, _snippet, sym, is_specific) in sites {
+            imported_packages
+                .entry(pkg.clone())
+                .and_modify(|l| {
+                    if *l == 1 && *line > 1 {
+                        *l = *line;
+                    }
+                })
+                .or_insert(*line);
+            if *is_specific && sym != "*" {
+                called_symbols
+                    .entry((pkg.clone(), sym.clone()))
+                    .or_insert(*line);
+            }
+        }
+    }
+
+    JsAstFacts {
+        imported_packages,
+        called_symbols,
+        has_unresolved_dynamic: sp.general.has_unresolved_dynamic
+            || sp.general.has_dynamic_construct,
+        parse_failed: sp.general.parse_failed,
+    }
+}
+
 /// Parses a JavaScript/TypeScript file **once** with `oxc_parser` and extracts both
 /// file-level import states and per-package call sites for every discovered external package.
 pub fn analyze_file_single_pass(source: &str, source_type: SourceType) -> SinglePassFileAnalysis {

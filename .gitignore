@@ -13,11 +13,28 @@ node_modules/
 **/.arc/
 .sca-cache/
 **/.sca-cache/
+.vexa-sca/
+**/.vexa-sca/
 vexa-*.html
 vexa-*.sarif
 vexa-*.cdx.json
+sca-report.*
+vexa-report.*
+*.vexa.facts.json
+*.sarif
+*.cyclonedx.json
+*.spdx.json
+*.bak
+*.backup
+*.patch
+*.diff
 
 # Local Workspace, Design & Documentation Staging
+.work/
+**/.work/
+dist/
+inputs/
+socket/
 prd/
 images/
 misc/

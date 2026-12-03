@@ -485,7 +485,7 @@ mod tests {
             "payload": payload,
         });
         let canonical = serde_jcs::to_vec(&doc).unwrap();
-        let mut msg = b"VEXA-ARC-POLICY-V1\0".to_vec();
+        let mut msg = vexa_schema::arc_policy::POLICY_SIGNATURE_DOMAIN.to_vec();
         msg.extend_from_slice(&canonical);
         let sig = hex::encode(kp.sign(&msg).as_ref());
         serde_json::json!({

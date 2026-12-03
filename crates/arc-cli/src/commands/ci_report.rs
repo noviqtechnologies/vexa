@@ -1217,6 +1217,7 @@ mod tests {
             unknown_reachability_vulnerabilities: 2,
             total_vulnerabilities: 4,
             findings: vec![],
+            is_private: None,
             code_findings: vec![],
             components: vec![],
             branch: None,

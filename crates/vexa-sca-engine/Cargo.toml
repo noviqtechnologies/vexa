@@ -1,0 +1,15 @@
+[package]
+name = "vexa-sca-engine"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Sans-I/O, streaming pure-Rust SCA engine (lockfile & manifest parsers, SPDX license classification, resource budgets, and streaming zero-retention per-file AST/secret fact extraction) shared across vexa-sca, vexa-arc, and vexa-sca-cloud."
+
+[dependencies]
+vexa-schema = { workspace = true }
+vexa-ast = { workspace = true }
+vexa-secrets = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }

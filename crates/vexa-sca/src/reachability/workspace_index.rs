@@ -719,93 +719,68 @@ impl WorkspaceAstIndex {
     fn analyze_go_file(content: &str, rel_path: &str, is_test: bool) -> FileAstFacts {
         let mut external_imports: HashMap<String, HashSet<String>> = HashMap::new();
         let mut call_sites: HashMap<(String, String), Vec<CallSite>> = HashMap::new();
-        let mut alias_to_pkgs: HashMap<String, Vec<String>> = HashMap::new();
         let lines: Vec<&str> = content.lines().collect();
+        let go_facts = vexa_ast::go_ast::analyze_go_source(content);
 
-        let import_spec_re =
-            Regex::new(r#"^(?:import\s+)?(?:([a-zA-Z0-9_]+)\s+)?"([^"]+)""#).unwrap();
-        let go_call_re = Regex::new(r"\b([a-zA-Z0-9_]+)\.([A-Za-z0-9_]+)\s*\(").unwrap();
-
-        for (idx, line) in lines.iter().enumerate() {
-            let trimmed = line.trim();
-            if let Some(cap) = import_spec_re.captures(trimmed) {
-                if let Some(pkg_match) = cap.get(2) {
-                    let pkg = pkg_match.as_str();
-                    if pkg.contains('/') || pkg.contains('.') {
-                        let last_seg = pkg.split('/').next_back().unwrap_or(pkg);
-                        let local_alias = cap
-                            .get(1)
-                            .map(|a| a.as_str())
-                            .filter(|a| *a != "_" && *a != ".")
-                            .unwrap_or(last_seg);
-
-                        let mut pkg_variants = vec![pkg.to_string()];
-                        let parts: Vec<&str> = pkg.split('/').collect();
-                        for prefix_len in 2..parts.len() {
-                            pkg_variants.push(parts[..prefix_len].join("/"));
-                        }
-
-                        for variant in &pkg_variants {
-                            external_imports
-                                .entry(variant.clone())
-                                .or_default()
-                                .insert("*".to_string());
-                        }
-                        alias_to_pkgs
-                            .entry(local_alias.to_string())
-                            .or_default()
-                            .push(pkg.to_string());
-                    }
+        for imp in &go_facts.imports {
+            let pkg = imp.module_path.as_str();
+            if pkg.contains('/') || pkg.contains('.') {
+                let mut pkg_variants = vec![pkg.to_string()];
+                let parts: Vec<&str> = pkg.split('/').collect();
+                for prefix_len in 2..parts.len() {
+                    pkg_variants.push(parts[..prefix_len].join("/"));
+                }
+                for variant in &pkg_variants {
+                    external_imports
+                        .entry(variant.clone())
+                        .or_default()
+                        .insert("*".to_string());
                 }
             }
+        }
 
-            for cap in go_call_re.captures_iter(trimmed) {
-                if let (Some(alias_match), Some(fn_match)) = (cap.get(1), cap.get(2)) {
-                    let alias = alias_match.as_str();
-                    let fn_name = fn_match.as_str();
-                    if let Some(exact_pkgs) = alias_to_pkgs.get(alias) {
-                        for exact_pkg in exact_pkgs {
-                            let specific_site = CallSite {
-                                file: rel_path.to_string(),
-                                line: idx + 1,
-                                code: trimmed.to_string(),
-                                matched_function: fn_name.to_string(),
-                                is_specific_function_match: true,
-                            };
-                            let wildcard_site = CallSite {
-                                file: rel_path.to_string(),
-                                line: idx + 1,
-                                code: trimmed.to_string(),
-                                matched_function: "*".to_string(),
-                                is_specific_function_match: false,
-                            };
-                            // Record wildcard `*` ONLY on the exact imported subpackage, never on parent module prefixes.
-                            call_sites
-                                .entry((exact_pkg.clone(), "*".to_string()))
-                                .or_default()
-                                .push(wildcard_site);
+        for cs in &go_facts.call_sites {
+            let exact_pkg = &cs.module_path;
+            let fn_name = &cs.symbol;
+            let trimmed = lines
+                .get(cs.line.saturating_sub(1))
+                .map(|l| l.trim())
+                .unwrap_or("");
+            let specific_site = CallSite {
+                file: rel_path.to_string(),
+                line: cs.line,
+                code: trimmed.to_string(),
+                matched_function: fn_name.to_string(),
+                is_specific_function_match: true,
+            };
+            let wildcard_site = CallSite {
+                file: rel_path.to_string(),
+                line: cs.line,
+                code: trimmed.to_string(),
+                matched_function: "*".to_string(),
+                is_specific_function_match: false,
+            };
+            call_sites
+                .entry((exact_pkg.clone(), "*".to_string()))
+                .or_default()
+                .push(wildcard_site);
 
-                            // Record specific symbol calls on exact package, its module prefixes, and subpackage-qualified form (`subpkg.Func`).
-                            let last_seg = exact_pkg.split('/').next_back().unwrap_or(exact_pkg);
-                            let subpkg_fn = format!("{}.{}", last_seg, fn_name);
-                            let parts: Vec<&str> = exact_pkg.split('/').collect();
-                            let mut targets = vec![exact_pkg.clone()];
-                            for prefix_len in 2..parts.len() {
-                                targets.push(parts[..prefix_len].join("/"));
-                            }
-                            for pkg_key in targets {
-                                call_sites
-                                    .entry((pkg_key.clone(), fn_name.to_string()))
-                                    .or_default()
-                                    .push(specific_site.clone());
-                                call_sites
-                                    .entry((pkg_key, subpkg_fn.clone()))
-                                    .or_default()
-                                    .push(specific_site.clone());
-                            }
-                        }
-                    }
-                }
+            let last_seg = exact_pkg.split('/').next_back().unwrap_or(exact_pkg);
+            let subpkg_fn = format!("{}.{}", last_seg, fn_name);
+            let parts: Vec<&str> = exact_pkg.split('/').collect();
+            let mut targets = vec![exact_pkg.clone()];
+            for prefix_len in 2..parts.len() {
+                targets.push(parts[..prefix_len].join("/"));
+            }
+            for pkg_key in targets {
+                call_sites
+                    .entry((pkg_key.clone(), fn_name.to_string()))
+                    .or_default()
+                    .push(specific_site.clone());
+                call_sites
+                    .entry((pkg_key, subpkg_fn.clone()))
+                    .or_default()
+                    .push(specific_site.clone());
             }
         }
 
@@ -816,7 +791,7 @@ impl WorkspaceAstIndex {
             barrel_reexports: vec![],
             has_reexports: false,
             call_sites,
-            has_dynamic_loading: false,
+            has_dynamic_loading: go_facts.has_dynamic_reflection,
             parse_failed: false,
             is_test,
         }

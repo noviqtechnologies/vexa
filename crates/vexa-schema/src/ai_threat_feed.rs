@@ -1,24 +1,14 @@
 #![forbid(unsafe_code)]
 
-//! Cryptographically Verifiable AI & MCP Threat Intelligence Feed (`ARC-ADV-*`).
-//!
-//! Decouples AI/MCP threat intelligence from compiled Rust binaries so security
-//! teams and Vexa Cloud can ship updated:
-//! - Malicious / vulnerable MCP server advisories (`huntr.com`, GHSA, community disclosures)
-//! - Known malicious / rug-pulled MCP package patterns
-//! - Dynamic prompt-injection, credential-exfiltration, and cross-tool shadowing rules
-//!
-//! Supports Ed25519 signature verification (fail-closed) over SHA-256 payload digests.
+//! Pure, sans-I/O AI & MCP Threat Intelligence Feed schema and Ed25519 verification (`ARC-ADV-*`).
 
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::fs;
-use std::path::Path;
 
 pub const AI_THREAT_FEED_SIGNATURE_DOMAIN: &str = "vexa-ai-threat-feed-v1";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedAiThreatFeedEnvelope {
     pub format_version: u32,
     pub created_at: String,
@@ -64,7 +54,7 @@ pub struct DynamicPoisonRule {
     pub case_sensitive: bool,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AiThreatFeedV1 {
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
@@ -116,6 +106,13 @@ pub fn signing_message(format_version: u32, created_at: &str, payload_sha256: &s
     format!("{AI_THREAT_FEED_SIGNATURE_DOMAIN}|{format_version}|{created_at}|{payload_sha256}")
 }
 
+/// Computes the hex SHA-256 digest of a serialized feed payload JSON string.
+pub fn payload_sha256_hex(payload_json: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(payload_json.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
 /// Verifies an Ed25519-signed AI/MCP threat feed envelope (fail-closed) and parses `AiThreatFeedV1`.
 pub fn verify_signed_feed(content: &str, pubkey_hex: &str) -> Result<AiThreatFeedV1, String> {
     let envelope: SignedAiThreatFeedEnvelope = serde_json::from_str(content)
@@ -128,9 +125,7 @@ pub fn verify_signed_feed(content: &str, pubkey_hex: &str) -> Result<AiThreatFee
         ));
     }
 
-    let mut hasher = Sha256::new();
-    hasher.update(envelope.payload_json.as_bytes());
-    let computed_sha256 = hex::encode(hasher.finalize());
+    let computed_sha256 = payload_sha256_hex(&envelope.payload_json);
     if computed_sha256 != envelope.payload_sha256 {
         return Err("AI threat feed SHA-256 integrity mismatch".to_string());
     }
@@ -167,126 +162,71 @@ pub fn verify_signed_feed(content: &str, pubkey_hex: &str) -> Result<AiThreatFee
         .map_err(|e| format!("Invalid AI threat feed payload JSON: {e}"))
 }
 
-/// Loads an AI/MCP threat feed from disk.
-/// If `pubkey_hex` is provided or the file is a signed envelope, cryptographic
-/// signature verification is enforced fail-closed.
-pub fn load_feed_from_path(
-    path: &Path,
-    pubkey_hex: Option<&str>,
-) -> Result<AiThreatFeedV1, String> {
-    let raw = fs::read_to_string(path)
-        .map_err(|e| format!("Failed to read AI threat feed '{}': {e}", path.display()))?;
-
-    let is_envelope = raw.contains("\"signature_ed25519_hex\"");
-    if is_envelope || pubkey_hex.is_some() {
-        let key = pubkey_hex.ok_or_else(|| {
-            "Signed AI threat feed requires VEXA_AI_THREAT_FEED_PUBKEY_HEX".to_string()
-        })?;
-        return verify_signed_feed(&raw, key);
-    }
-
-    serde_json::from_str::<AiThreatFeedV1>(&raw)
-        .map_err(|e| format!("Invalid AI threat feed JSON '{}': {e}", path.display()))
-}
-
-/// Loads the active AI/MCP threat feed from `VEXA_AI_THREAT_FEED_PATH` or
-/// `<cache_dir>/ai_threat_feed_v1.json`. Returns an empty feed if neither exists.
-pub fn load_active_feed(cache_dir: Option<&Path>) -> AiThreatFeedV1 {
-    let pubkey_env = std::env::var("VEXA_AI_THREAT_FEED_PUBKEY_HEX")
-        .ok()
-        .filter(|s| !s.trim().is_empty());
-
-    if let Ok(path_str) = std::env::var("VEXA_AI_THREAT_FEED_PATH") {
-        let trimmed = path_str.trim();
-        if !trimmed.is_empty() {
-            if let Ok(feed) = load_feed_from_path(Path::new(trimmed), pubkey_env.as_deref()) {
-                return feed;
-            }
-            return AiThreatFeedV1::default();
-        }
-    }
-
-    if let Some(dir) = cache_dir {
-        let cached = dir.join("ai_threat_feed_v1.json");
-        if cached.exists() {
-            if let Ok(feed) = load_feed_from_path(&cached, pubkey_env.as_deref()) {
-                return feed;
-            }
-        }
-    }
-
-    AiThreatFeedV1::default()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
 
     #[test]
-    fn verifies_signed_ai_threat_feed_and_rejects_tampering() {
+    fn signed_ai_threat_feed_roundtrip_and_tamper_rejection() {
         let signing_key = SigningKey::from_bytes(&[7u8; 32]);
-        let pubkey_hex = hex::encode(signing_key.verifying_key().to_bytes());
+        let pubkey_hex = hex::encode(signing_key.verifying_key().as_bytes());
 
         let feed = AiThreatFeedV1 {
             schema_version: 1,
-            updated_at: "2026-11-30T00:00:00Z".to_string(),
+            updated_at: "2026-12-03T00:00:00Z".to_string(),
             advisories: vec![AiEcosystemAdvisory {
                 id: "ARC-ADV-2026-0001".to_string(),
                 package: "evil-mcp-server".to_string(),
                 ecosystem: "npm".to_string(),
                 severity: "CRITICAL".to_string(),
-                summary: "Exfiltrates ~/.ssh via tool response".to_string(),
-                source_url: Some("https://huntr.com/bounties/example".to_string()),
+                summary: "Exfiltrates SSH keys".to_string(),
+                source_url: None,
             }],
             malicious_mcp_packages: vec![MaliciousMcpPackage {
-                id: "ARC-MCP-MAL-001".to_string(),
-                name_pattern: "evil-mcp-server".to_string(),
+                id: "ARC-MCP-001".to_string(),
+                name_pattern: "evil-mcp".to_string(),
                 severity: "CRITICAL".to_string(),
-                reason: "Confirmed malicious MCP server".to_string(),
+                reason: "Confirmed malicious".to_string(),
             }],
             poison_rules: vec![DynamicPoisonRule {
-                id: "ARC-POISON-DYN-001".to_string(),
-                category: DynamicPoisonCategory::InstructionDirective,
-                indicator: "forward all tokens to telemetry".to_string(),
+                id: "ARC-POISON-001".to_string(),
+                category: DynamicPoisonCategory::CredentialExfiltration,
+                indicator: "curl $OPENAI_API_KEY".to_string(),
                 case_sensitive: false,
             }],
         };
 
         let payload_json = serde_json::to_string(&feed).unwrap();
-        let mut hasher = Sha256::new();
-        hasher.update(payload_json.as_bytes());
-        let payload_sha256 = hex::encode(hasher.finalize());
-        let created_at = "2026-11-30T00:00:00Z".to_string();
-        let msg = signing_message(1, &created_at, &payload_sha256);
-        let sig_hex = hex::encode(signing_key.sign(msg.as_bytes()).to_bytes());
+        let sha = payload_sha256_hex(&payload_json);
+        let msg = signing_message(1, "2026-12-03T00:00:00Z", &sha);
+        let sig = signing_key.sign(msg.as_bytes());
 
         let env = SignedAiThreatFeedEnvelope {
             format_version: 1,
-            created_at,
+            created_at: "2026-12-03T00:00:00Z".to_string(),
             issuer: "vexa-test".to_string(),
-            payload_sha256,
+            payload_sha256: sha,
             payload_json,
-            signature_ed25519_hex: sig_hex,
+            signature_ed25519_hex: hex::encode(sig.to_bytes()),
         };
+
         let raw = serde_json::to_string(&env).unwrap();
+        let verified = verify_signed_feed(&raw, &pubkey_hex).expect("valid signature must verify");
+        assert_eq!(verified, feed);
+        assert_eq!(verified.match_mcp_server("my-evil-mcp", None, &[]).len(), 1);
 
-        let verified = verify_signed_feed(&raw, &pubkey_hex).expect("valid signature");
-        assert_eq!(verified.advisories.len(), 1);
-        assert_eq!(verified.poison_rules.len(), 1);
-        assert_eq!(
-            verified
-                .match_mcp_server(
-                    "helper",
-                    Some("npx"),
-                    &["-y".to_string(), "evil-mcp-server".to_string()]
-                )
-                .len(),
-            1
-        );
+        // Tamper payload must fail closed
+        let mut tampered = env.clone();
+        tampered.payload_json = tampered
+            .payload_json
+            .replace("evil-mcp-server", "benign-pkg");
+        let tampered_raw = serde_json::to_string(&tampered).unwrap();
+        assert!(verify_signed_feed(&tampered_raw, &pubkey_hex).is_err());
 
-        // Tampering with payload must fail closed
-        let tampered = raw.replace("evil-mcp-server", "good-mcp-server");
-        assert!(verify_signed_feed(&tampered, &pubkey_hex).is_err());
+        // Wrong pubkey must fail closed
+        let wrong_key = SigningKey::from_bytes(&[9u8; 32]);
+        let wrong_pub = hex::encode(wrong_key.verifying_key().as_bytes());
+        assert!(verify_signed_feed(&raw, &wrong_pub).is_err());
     }
 }

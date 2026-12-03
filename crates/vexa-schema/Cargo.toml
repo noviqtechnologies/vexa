@@ -1,0 +1,16 @@
+[package]
+name = "vexa-schema"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Contract-first sans-I/O schemas, wire DTOs, OpenVEX/PURL builders, CVSS v2/v3/v4, CNA v5, OpenSSF MAL-*, AI taxonomy, and Ed25519/JCS signing envelopes shared across vexa-sca, vexa-arc, vexa-cloud-api, and vexa-indexer-jobs."
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_jcs = { workspace = true }
+cvss = { workspace = true }
+ed25519-dalek = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }

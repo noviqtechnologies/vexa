@@ -1,0 +1,12 @@
+[package]
+name = "vexa-fs"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Workstation-only, cross-OS (Linux/macOS/Windows) filesystem guards, symlink/reparse protection, MCP config discovery, cache/credentials path resolution, and local threat-feed loading. Never imported by zero-retention cloud services."
+
+[dependencies]
+vexa-schema = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

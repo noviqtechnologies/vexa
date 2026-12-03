@@ -939,19 +939,13 @@ impl VulnScanner {
         if let Some(sev_arr) = adv.get("severity").and_then(|v| v.as_array()) {
             for s in sev_arr {
                 let stype = s.get("type").and_then(|t| t.as_str()).unwrap_or("");
-                if stype == "CVSS_V3" || stype == "CVSS_V4" {
+                if matches!(stype, "CVSS_V4" | "CVSS_V3" | "CVSS_V2") {
                     if let Some(sc) = s.get("score").and_then(|sc| sc.as_str()) {
                         vector = Some(sc.to_string());
-                        if let Ok(num) = sc.parse::<f64>() {
-                            score = Some(num);
-                        } else if let Some(computed) = self.calculate_cvss_v3_score(sc) {
+                        if let Some(computed) = vexa_core::cvss::parse_cvss_score(sc) {
                             score = Some(computed);
-                        } else if let Some(computed_v4) = self.calculate_cvss_v4_score(sc) {
-                            score = Some(computed_v4);
-                        } else {
-                            score = self.estimate_score_from_cvss(sc);
+                            break;
                         }
-                        break;
                     }
                 }
             }
@@ -967,19 +961,10 @@ impl VulnScanner {
             level = SeverityLevel::from_str_loose(s);
         }
 
-        // Harmonize severity level with standard CVSS v3.1 / v4 qualitative rating scale
+        // Harmonize severity level with standard FIRST.org CVSS qualitative rating scale
         if let Some(sc) = score {
-            let cvss_level = if sc >= 9.0 {
-                SeverityLevel::Critical
-            } else if sc >= 7.0 {
-                SeverityLevel::High
-            } else if sc >= 4.0 {
-                SeverityLevel::Medium
-            } else if sc > 0.0 {
-                SeverityLevel::Low
-            } else {
-                SeverityLevel::Unknown
-            };
+            let cvss_level =
+                SeverityLevel::from_str_loose(&vexa_core::cvss::severity_from_cvss_score(sc));
 
             // CVSS qualitative score is authoritative when vector or score is present
             if cvss_level != SeverityLevel::Unknown {
@@ -1003,278 +988,6 @@ impl VulnScanner {
             level,
             score: final_score,
             vector,
-        }
-    }
-
-    /// Calculates standard CVSS v3.1 base score from a vector string (e.g., CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H)
-    fn calculate_cvss_v3_score(&self, vector: &str) -> Option<f64> {
-        let mut av: Option<f64> = None;
-        let mut ac: Option<f64> = None;
-        let mut pr: Option<&str> = None;
-        let mut ui: Option<f64> = None;
-        let mut s_changed = false;
-        let mut c: Option<f64> = None;
-        let mut i: Option<f64> = None;
-        let mut a: Option<f64> = None;
-
-        for part in vector.split('/') {
-            let mut kv = part.split(':');
-            let k = kv.next().unwrap_or("").trim();
-            let v = kv.next().unwrap_or("").trim();
-            match k {
-                "AV" => {
-                    av = match v {
-                        "N" => Some(0.85),
-                        "A" => Some(0.62),
-                        "L" => Some(0.55),
-                        "P" => Some(0.20),
-                        _ => None,
-                    }
-                }
-                "AC" => {
-                    ac = match v {
-                        "L" => Some(0.77),
-                        "H" => Some(0.44),
-                        _ => None,
-                    }
-                }
-                "PR" => pr = Some(v),
-                "UI" => {
-                    ui = match v {
-                        "N" => Some(0.85),
-                        "R" => Some(0.62),
-                        _ => None,
-                    }
-                }
-                "S" => s_changed = v == "C",
-                "C" => {
-                    c = match v {
-                        "H" => Some(0.56),
-                        "L" => Some(0.22),
-                        "N" => Some(0.0),
-                        _ => None,
-                    }
-                }
-                "I" => {
-                    i = match v {
-                        "H" => Some(0.56),
-                        "L" => Some(0.22),
-                        "N" => Some(0.0),
-                        _ => None,
-                    }
-                }
-                "A" => {
-                    a = match v {
-                        "H" => Some(0.56),
-                        "L" => Some(0.22),
-                        "N" => Some(0.0),
-                        _ => None,
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        let pr_val = match (pr?, s_changed) {
-            ("N", _) => 0.85,
-            ("L", false) => 0.62,
-            ("L", true) => 0.68,
-            ("H", false) => 0.27,
-            ("H", true) => 0.50,
-            _ => return None,
-        };
-
-        let av = av?;
-        let ac = ac?;
-        let ui = ui?;
-        let c = c?;
-        let i = i?;
-        let a = a?;
-
-        let iss = 1.0 - ((1.0 - c) * (1.0 - i) * (1.0 - a));
-        if iss <= 0.0 {
-            return Some(0.0);
-        }
-
-        let impact = if s_changed {
-            7.52 * (iss - 0.029) - 3.25 * (iss - 0.02).powi(15)
-        } else {
-            6.42 * iss
-        };
-
-        let exploitability = 8.22 * av * ac * pr_val * ui;
-
-        let raw_score = if s_changed {
-            (1.08 * (impact + exploitability)).min(10.0)
-        } else {
-            (impact + exploitability).min(10.0)
-        };
-
-        let int_input = (raw_score * 100_000.0).round() as i64;
-        let rounded = if int_input % 10_000 == 0 {
-            (int_input as f64) / 100_000.0
-        } else {
-            ((int_input / 10_000 + 1) as f64) / 10.0
-        };
-        Some(rounded)
-    }
-
-    /// Calculates CVSS v4.0 score from a vector string (e.g., CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N)
-    fn calculate_cvss_v4_score(&self, vector: &str) -> Option<f64> {
-        let mut av: Option<f64> = None;
-        let mut ac: Option<f64> = None;
-        let mut at: f64 = 1.0;
-        let mut pr: Option<&str> = None;
-        let mut ui: Option<f64> = None;
-        let mut vc: Option<f64> = None;
-        let mut vi: Option<f64> = None;
-        let mut va: Option<f64> = None;
-        let mut sc: f64 = 0.0;
-        let mut si: f64 = 0.0;
-        let mut sa: f64 = 0.0;
-
-        for part in vector.split('/') {
-            let mut kv = part.split(':');
-            let k = kv.next().unwrap_or("").trim();
-            let v = kv.next().unwrap_or("").trim();
-            match k {
-                "AV" => {
-                    av = match v {
-                        "N" => Some(0.85),
-                        "A" => Some(0.62),
-                        "L" => Some(0.55),
-                        "P" => Some(0.20),
-                        _ => None,
-                    }
-                }
-                "AC" => {
-                    ac = match v {
-                        "L" => Some(0.77),
-                        "H" => Some(0.44),
-                        _ => None,
-                    }
-                }
-                "AT" => {
-                    at = match v {
-                        "N" => 1.0,
-                        "P" => 0.85,
-                        _ => return None,
-                    }
-                }
-                "PR" => pr = Some(v),
-                "UI" => {
-                    ui = match v {
-                        "N" => Some(0.85),
-                        "P" => Some(0.70),
-                        "A" => Some(0.55),
-                        _ => None,
-                    }
-                }
-                "VC" => {
-                    vc = match v {
-                        "H" => Some(0.56),
-                        "L" => Some(0.22),
-                        "N" => Some(0.0),
-                        _ => None,
-                    }
-                }
-                "VI" => {
-                    vi = match v {
-                        "H" => Some(0.56),
-                        "L" => Some(0.22),
-                        "N" => Some(0.0),
-                        _ => None,
-                    }
-                }
-                "VA" => {
-                    va = match v {
-                        "H" => Some(0.56),
-                        "L" => Some(0.22),
-                        "N" => Some(0.0),
-                        _ => None,
-                    }
-                }
-                "SC" => {
-                    sc = match v {
-                        "H" => 0.56,
-                        "L" => 0.22,
-                        _ => 0.0,
-                    }
-                }
-                "SI" => {
-                    si = match v {
-                        "H" => 0.56,
-                        "L" => 0.22,
-                        _ => 0.0,
-                    }
-                }
-                "SA" => {
-                    sa = match v {
-                        "H" => 0.56,
-                        "L" => 0.22,
-                        _ => 0.0,
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        let s_changed = sc > 0.0 || si > 0.0 || sa > 0.0;
-        let pr_val = match (pr?, s_changed) {
-            ("N", _) => 0.85,
-            ("L", false) => 0.62,
-            ("L", true) => 0.68,
-            ("H", false) => 0.27,
-            ("H", true) => 0.50,
-            _ => return None,
-        };
-
-        let av = av?;
-        let ac = ac?;
-        let ui = ui?;
-        let c = vc?.max(sc * 0.85);
-        let i = vi?.max(si * 0.85);
-        let a = va?.max(sa * 0.85);
-
-        let iss = 1.0 - ((1.0 - c) * (1.0 - i) * (1.0 - a));
-        if iss <= 0.0 {
-            return Some(0.0);
-        }
-
-        let impact = if s_changed {
-            7.52 * (iss - 0.029) - 3.25 * (iss - 0.02).powi(15)
-        } else {
-            6.42 * iss
-        };
-
-        let exploitability = 8.22 * av * ac * at * pr_val * ui;
-
-        let raw_score = if s_changed {
-            (1.08 * (impact + exploitability)).min(10.0)
-        } else {
-            (impact + exploitability).min(10.0)
-        };
-
-        let int_input = (raw_score * 100_000.0).round() as i64;
-        let rounded = if int_input % 10_000 == 0 {
-            (int_input as f64) / 100_000.0
-        } else {
-            ((int_input / 10_000 + 1) as f64) / 10.0
-        };
-        Some(rounded)
-    }
-
-    fn estimate_score_from_cvss(&self, vector: &str) -> Option<f64> {
-        if vector.contains("AV:N")
-            && vector.contains("AC:L")
-            && vector.contains("C:H")
-            && vector.contains("I:H")
-        {
-            Some(9.8)
-        } else if vector.contains("AV:N") && vector.contains("AC:L") {
-            Some(7.5)
-        } else {
-            Some(6.0)
         }
     }
 
@@ -1836,6 +1549,25 @@ mod tests {
         // CVSS 7.5 must harmonize MODERATE (Medium) to High
         assert_eq!(sev.level, SeverityLevel::High);
         assert_eq!(sev.score, 7.5);
+    }
+
+    #[test]
+    fn test_cvss_v4_macrovector_scoring_via_vexa_core() {
+        let scanner = VulnScanner::default();
+
+        // Official FIRST.org CVSS v4.0 example: AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N == 9.3
+        let adv = serde_json::json!({
+            "id": "GHSA-cvss4-exact-test",
+            "summary": "CVSS v4.0 MacroVector accuracy test",
+            "severity": [{
+                "type": "CVSS_V4",
+                "score": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"
+            }]
+        });
+
+        let sev = scanner.determine_severity(&adv);
+        assert_eq!(sev.level, SeverityLevel::Critical);
+        assert_eq!(sev.score, 9.3);
     }
 
     #[test]

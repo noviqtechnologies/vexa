@@ -251,7 +251,7 @@ impl Default for PolicyConfig {
     }
 }
 
-const POLICY_SIGNATURE_DOMAIN: &[u8] = b"VEXA-ARC-POLICY-V1\0";
+use vexa_schema::arc_policy::{POLICY_REV_DOMAIN, POLICY_SIGNATURE_DOMAIN};
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -383,7 +383,7 @@ impl PolicyConfig {
             .or_else(|_| serde_json::to_vec(self))
             .unwrap_or_default();
         let mut hasher = Sha256::new();
-        hasher.update(b"VEXA-ARC-POLICY-REV-V1\0");
+        hasher.update(POLICY_REV_DOMAIN);
         hasher.update(&bytes);
         hex::encode(hasher.finalize())
     }

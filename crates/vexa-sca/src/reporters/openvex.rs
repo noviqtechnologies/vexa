@@ -10,107 +10,78 @@
 //! - `under_investigation` is emitted conservatively for `Unknown` / inconclusive findings.
 
 use crate::scanner::vuln_scanner::ScanResult;
-use crate::types::{ReachabilityStatus, ReasonCode};
+use crate::types::ReachabilityStatus;
 use chrono::Utc;
-use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
+use vexa_schema::openvex::{
+    build_openvex_document, OpenVexDocumentMeta, OpenVexStatementInput, NO_USAGE_REASON,
+};
 
-pub const OPENVEX_CONTEXT: &str = "https://openvex.dev/ns/v0.2.0";
+pub use vexa_schema::openvex::OPENVEX_CONTEXT;
 
 /// Generates a standalone OpenVEX v0.2.0 JSON document from a `ScanResult`.
 pub fn format_openvex_document(scan_result: &ScanResult, author: &str) -> String {
     let timestamp = Utc::now().to_rfc3339();
-    let mut hasher = Sha256::new();
-    hasher.update(author.as_bytes());
-    hasher.update(timestamp.as_bytes());
-    hasher.update(scan_result.vulnerabilities.len().to_le_bytes());
-    let digest = hex::encode(hasher.finalize());
-    let doc_id = format!("https://vexasec.io/vex/{}", &digest[..24]);
-
-    let mut statements: Vec<Value> = Vec::with_capacity(scan_result.vulnerabilities.len());
-
-    for v in &scan_result.vulnerabilities {
-        let vuln_id = v.cve.as_deref().unwrap_or(&v.id);
-        let purl = format!(
-            "pkg:{}/{}@{}",
-            v.ecosystem.to_ascii_lowercase(),
-            v.package,
-            v.version
-        );
-
-        let proven_unreachable = v.reachability.as_ref().is_some_and(|r| {
-            r.status == ReachabilityStatus::Unreachable
-                && r.reason_code == Some(ReasonCode::AnalysisCompleteNoUsage)
-        });
-        let proven_reachable = v
-            .reachability
-            .as_ref()
-            .is_some_and(|r| r.status == ReachabilityStatus::Reachable);
-
-        let ssvc = crate::scanner::ssvc::evaluate_ssvc(v);
-
-        let mut stmt = json!({
-            "vulnerability": {
-                "name": vuln_id,
-                "description": v.title,
-                "aliases": v.aliases,
-            },
-            "products": [
-                {
-                    "@id": purl,
+    let inputs: Vec<OpenVexStatementInput> = scan_result
+        .vulnerabilities
+        .iter()
+        .map(|v| {
+            let vuln_id = v.cve.as_deref().unwrap_or(&v.id).to_string();
+            let ssvc = crate::scanner::ssvc::evaluate_ssvc(v);
+            let (reachability, reachability_reason) = match v.reachability.as_ref() {
+                Some(r) => {
+                    let reach_str = match r.status {
+                        ReachabilityStatus::Reachable => "REACHABLE",
+                        ReachabilityStatus::Unreachable => "UNREACHABLE",
+                        ReachabilityStatus::Unknown => "UNKNOWN",
+                    };
+                    let reason = r.reason_code.as_ref().map(|rc| {
+                        if *rc == crate::types::ReasonCode::AnalysisCompleteNoUsage {
+                            NO_USAGE_REASON.to_string()
+                        } else {
+                            format!("{rc:?}")
+                        }
+                    });
+                    (reach_str.to_string(), reason)
                 }
-            ],
-            "timestamp": timestamp,
-            "supplier": author,
-        });
+                None => ("UNKNOWN".to_string(), None),
+            };
+            OpenVexStatementInput {
+                vuln_id,
+                description: Some(v.title.clone()),
+                aliases: v.aliases.clone(),
+                ecosystem: Some(v.ecosystem.clone()),
+                package_name: v.package.clone(),
+                version: v.version.clone(),
+                reachability,
+                reachability_reason,
+                fixed_in: v.fixed_in.first().cloned(),
+                ssvc_vector: Some(ssvc.vector),
+            }
+        })
+        .collect();
 
-        if proven_unreachable {
-            stmt["status"] = json!("not_affected");
-            stmt["justification"] = json!("vulnerable_code_not_in_execute_path");
-            stmt["impact_statement"] = json!(format!(
-                "Vexa AST reachability positively proved no call path to vulnerable symbols in {}@{} (SSVC: {}).",
-                v.package, v.version, ssvc.vector
-            ));
-        } else if proven_reachable {
-            stmt["status"] = json!("affected");
-            stmt["action_statement"] = json!(format!(
-                "Upgrade {} to {} (SSVC: {}).",
-                v.package,
-                v.fixed_in
-                    .first()
-                    .map(String::as_str)
-                    .unwrap_or("latest patched release"),
-                ssvc.vector
-            ));
-        } else {
-            stmt["status"] = json!("under_investigation");
-            stmt["status_notes"] = json!(format!(
-                "Reachability evidence is inconclusive; conservative triage retained (SSVC: {}).",
-                ssvc.vector
-            ));
-        }
+    let tooling = format!("vexa-sca/{}", env!("CARGO_PKG_VERSION"));
+    let meta = OpenVexDocumentMeta {
+        id_prefix: "https://vexasec.io/vex",
+        id_seed: author,
+        author,
+        role: "Vexa Automated SCA Reachability Engine",
+        tooling: &tooling,
+        supplier: Some(author),
+        timestamp_rfc3339: &timestamp,
+    };
 
-        statements.push(stmt);
-    }
-
-    let doc = json!({
-        "@context": OPENVEX_CONTEXT,
-        "@id": doc_id,
-        "author": author,
-        "role": "Vexa Automated SCA Reachability Engine",
-        "timestamp": timestamp,
-        "version": 1,
-        "tooling": format!("vexa-sca/{}", env!("CARGO_PKG_VERSION")),
-        "statements": statements,
-    });
-
+    let doc = build_openvex_document(&inputs, &meta);
     serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{ReachabilityResult, SeverityInfo, SeverityLevel, VulnerabilityFinding};
+    use crate::types::{
+        ReachabilityResult, ReasonCode, SeverityInfo, SeverityLevel, VulnerabilityFinding,
+    };
+    use serde_json::Value;
 
     #[test]
     fn openvex_emits_not_affected_only_with_positive_proof() {
@@ -171,5 +142,47 @@ mod tests {
             "vulnerable_code_not_in_execute_path"
         );
         assert_eq!(stmts[1]["status"], "under_investigation");
+    }
+
+    #[test]
+    fn openvex_cli_emits_percent_encoded_scoped_npm_and_cargo_purls() {
+        let mut sr = ScanResult::default();
+        sr.vulnerabilities.push(VulnerabilityFinding {
+            id: "CVE-2026-2001".to_string(),
+            cve: Some("CVE-2026-2001".to_string()),
+            title: "Scoped npm bug".to_string(),
+            package: "@babel/core".to_string(),
+            version: "7.24.0".to_string(),
+            ecosystem: "yarn".to_string(),
+            severity: SeverityInfo {
+                level: SeverityLevel::High,
+                score: 7.5,
+                vector: None,
+            },
+            ..Default::default()
+        });
+        sr.vulnerabilities.push(VulnerabilityFinding {
+            id: "CVE-2026-2002".to_string(),
+            cve: Some("CVE-2026-2002".to_string()),
+            title: "Cargo crate bug".to_string(),
+            package: "serde".to_string(),
+            version: "1.0.210".to_string(),
+            ecosystem: "crates.io".to_string(),
+            severity: SeverityInfo {
+                level: SeverityLevel::Medium,
+                score: 5.0,
+                vector: None,
+            },
+            ..Default::default()
+        });
+
+        let raw = format_openvex_document(&sr, "vexa-ci");
+        let parsed: Value = serde_json::from_str(&raw).unwrap();
+        let stmts = parsed["statements"].as_array().unwrap();
+        assert_eq!(
+            stmts[0]["products"][0]["@id"],
+            "pkg:npm/%40babel/core@7.24.0"
+        );
+        assert_eq!(stmts[1]["products"][0]["@id"], "pkg:cargo/serde@1.0.210");
     }
 }

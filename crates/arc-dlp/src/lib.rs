@@ -1,8 +1,12 @@
 #![forbid(unsafe_code)]
 
 pub mod ast_pattern;
-pub mod detector;
-pub mod entropy;
+pub mod detector {
+    pub use vexa_core::secret_engine::*;
+}
+pub mod entropy {
+    pub use vexa_core::entropy::*;
+}
 pub mod mcp_poison;
 pub mod sanitizer;
 pub mod vault;

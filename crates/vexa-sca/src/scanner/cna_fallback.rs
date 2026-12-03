@@ -17,7 +17,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub const CVE_LIST_V5_API_BASE: &str = "https://cveawg.mitre.org/api/cve";
+pub use vexa_schema::cna_v5::{is_valid_cve_id, CVE_LIST_V5_API_BASE};
 const CNA_CACHE_TTL_HOURS: i64 = 24;
 const MAX_FALLBACK_LOOKUPS_PER_SCAN: usize = 25;
 
@@ -30,93 +30,15 @@ pub struct CnaEnrichment {
     pub fetched_at: String,
 }
 
-/// Validates a strict `CVE-YYYY-NNNN...` format to prevent path traversal or SSRF injection.
-pub fn is_valid_cve_id(cve: &str) -> bool {
-    let bytes = cve.as_bytes();
-    if bytes.len() < 13 || bytes.len() > 24 || !cve.starts_with("CVE-") {
-        return false;
-    }
-    let rest = &cve[4..];
-    let Some((year, seq)) = rest.split_once('-') else {
-        return false;
-    };
-    year.len() == 4
-        && year.bytes().all(|b| b.is_ascii_digit())
-        && seq.len() >= 4
-        && seq.bytes().all(|b| b.is_ascii_digit())
-}
-
 /// Extracts the highest-precedence CVSS score/vector (v4.0 -> v3.1 -> v3.0 -> v2.0) and CWEs
 /// from a CVE Record v5 JSON payload (`containers.cna` and `containers.adp[]`).
 pub fn parse_cve_v5_record(cve_id: &str, record: &Value) -> CnaEnrichment {
-    let mut best_score: Option<f64> = None;
-    let mut best_vector: Option<String> = None;
-    let mut cwes: Vec<String> = Vec::new();
-
-    let mut containers: Vec<&Value> = Vec::new();
-    if let Some(cna) = record.pointer("/containers/cna") {
-        containers.push(cna);
-    }
-    if let Some(adps) = record.pointer("/containers/adp").and_then(|v| v.as_array()) {
-        for adp in adps {
-            containers.push(adp);
-        }
-    }
-
-    for container in containers {
-        if let Some(metrics) = container.get("metrics").and_then(|m| m.as_array()) {
-            for metric in metrics {
-                for key in ["cvssV4_0", "cvssV3_1", "cvssV3_0", "cvssV2_0"] {
-                    if let Some(cvss_obj) = metric.get(key) {
-                        let vector = cvss_obj
-                            .get("vectorString")
-                            .and_then(|v| v.as_str())
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_string);
-                        let score = vector
-                            .as_deref()
-                            .and_then(vexa_core::cvss::parse_cvss_score)
-                            .or_else(|| {
-                                cvss_obj
-                                    .get("baseScore")
-                                    .and_then(|s| s.as_f64())
-                                    .filter(|s| (0.0..=10.0).contains(s))
-                                    .map(|s| (s * 10.0).round() / 10.0)
-                            });
-
-                        if let Some(sc) = score {
-                            if best_score.is_none_or(|cur| sc > cur) {
-                                best_score = Some(sc);
-                                best_vector = vector;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if let Some(problem_types) = container.get("problemTypes").and_then(|p| p.as_array()) {
-            for pt in problem_types {
-                if let Some(descs) = pt.get("descriptions").and_then(|d| d.as_array()) {
-                    for desc in descs {
-                        if let Some(cwe) = desc.get("cweId").and_then(|c| c.as_str()) {
-                            let norm = crate::scanner::cwe_owasp_map::normalize_cwe_id(cwe);
-                            if norm.starts_with("CWE-") && !cwes.contains(&norm) {
-                                cwes.push(norm);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
+    let parsed = vexa_schema::cna_v5::parse_cve_v5_record(cve_id, record);
     CnaEnrichment {
-        cve_id: cve_id.to_string(),
-        cvss_score: best_score,
-        cvss_vector: best_vector,
-        cwes,
+        cve_id: parsed.cve_id,
+        cvss_score: parsed.cvss_score,
+        cvss_vector: parsed.cvss_vector,
+        cwes: parsed.cwe_ids,
         fetched_at: Utc::now().to_rfc3339(),
     }
 }
