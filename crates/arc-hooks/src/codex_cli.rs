@@ -136,8 +136,9 @@ impl HostAdapter for CodexCliAdapter {
                 },
             )
         } else {
-            let action = match tool_name {
-                "shell" | "bash" | "exec_command" | "container.exec" => {
+            let tool_lower = tool_name.to_ascii_lowercase();
+            let action = match tool_lower.as_str() {
+                "shell" | "bash" | "exec_command" | "container.exec" | "local_shell" => {
                     let Some(cmd) = str_field(&input, &["command", "cmd"])
                         .or_else(|| str_field(&val, &["command"]))
                     else {
@@ -169,8 +170,8 @@ impl HostAdapter for CodexCliAdapter {
                         new_content: content,
                     }
                 }
-                name => {
-                    if let Some((server, tool)) = split_mcp_tool(name) {
+                _ => {
+                    if let Some((server, tool)) = split_mcp_tool(tool_name) {
                         Action::McpToolCall {
                             server: server_identity(
                                 str_field(&val, &["server_name"])
@@ -187,7 +188,7 @@ impl HostAdapter for CodexCliAdapter {
                                     .unwrap_or("codex-mcp")
                                     .to_string(),
                             ),
-                            tool: name.to_string(),
+                            tool: tool_name.to_string(),
                             arguments: input,
                         }
                     } else {

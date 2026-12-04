@@ -71,10 +71,25 @@ impl SlopsquatVerdict {
                         Some("Verify spelling against official registry package listings.".to_string())
                     }
                 }
-                "CompoundLifecycleGate" => Some(
-                    "Inspect package lifecycle scripts (preinstall/postinstall/setup.py). Run with --ignore-scripts if safe."
-                        .to_string(),
-                ),
+                "CompoundLifecycleGate" => {
+                    let eco = ecosystem.to_ascii_lowercase();
+                    let advice = match eco.as_str() {
+                        "npm" | "node" | "pnpm" | "yarn" | "bun" => {
+                            "Inspect package lifecycle scripts (preinstall/install/postinstall). Run with --ignore-scripts if verified safe."
+                        }
+                        "pypi" | "pip" | "python" => {
+                            "Inspect setup.py / pyproject.toml build hooks and prefer installing pre-built wheels (--only-binary=:all:)."
+                        }
+                        "cargo" | "crates.io" | "rust" => {
+                            "Inspect build.rs and procedural macros in the crate source before adding to Cargo.toml."
+                        }
+                        "go" | "golang" => {
+                            "Inspect package init() functions and go:generate directives before adding to go.mod."
+                        }
+                        _ => "Inspect package install/build hooks before allowing installation.",
+                    };
+                    Some(advice.to_string())
+                }
                 "CompoundPhantomGate" => Some(
                     "Verify dependency name; package matches hallucination/phantom watchlist with recent 404 records."
                         .to_string(),
@@ -94,63 +109,122 @@ pub struct CompoundAntiSlopsquatEngine {
     custom_popular_packages: Vec<String>,
 }
 
+const POPULAR_NPM: &[&str] = &[
+    "react", "react-dom", "lodash", "express", "axios", "request", "next", "vue", "angular",
+    "typescript", "chalk", "commander", "webpack", "babel", "eslint", "prettier", "jest", "mocha",
+    "socket.io", "async", "zod", "vite", "vitest", "fastify", "koa", "hono", "prisma", "drizzle-orm",
+    "tailwindcss", "postcss", "autoprefixer", "esbuild", "rollup", "turbo", "nx", "dotenv", "cors",
+    "helmet", "jsonwebtoken", "bcrypt", "bcryptjs", "uuid", "nanoid", "dayjs", "moment", "date-fns",
+    "luxon", "rxjs", "redux", "zustand", "svelte", "nuxt", "astro", "remix", "gatsby", "graphql",
+    "apollo-server", "mongoose", "sequelize", "typeorm", "knex", "pg", "mysql2", "ioredis", "redis",
+    "kafkajs", "bullmq", "winston", "pino", "debug", "yargs", "inquirer", "ora", "execa", "glob",
+    "chokidar", "fs-extra", "semver", "minimatch", "yaml", "js-yaml", "toml", "cheerio", "puppeteer",
+    "playwright", "sharp", "multer", "nodemailer", "stripe", "openai", "anthropic", "langchain",
+];
+
+const POPULAR_PYPI: &[&str] = &[
+    "requests", "numpy", "pandas", "scipy", "flask", "django", "urllib3", "cryptography", "pytest",
+    "boto3", "botocore", "torch", "tensorflow", "pydantic", "pydantic-core", "fastapi", "uvicorn",
+    "starlette", "httpx", "aiohttp", "celery", "sqlalchemy", "alembic", "psycopg2", "pymongo",
+    "redis", "pillow", "matplotlib", "scikit-learn", "transformers", "huggingface-hub", "openai",
+    "anthropic", "langchain", "langchain-core", "click", "typer", "rich", "tqdm", "pyyaml", "toml",
+    "python-dotenv", "jinja2", "markupsafe", "werkzeug", "gunicorn", "beautifulsoup4", "lxml",
+    "selenium", "playwright", "paramiko", "pyjwt", "passlib", "attrs", "certifi", "charset-normalizer",
+    "idna", "packaging", "setuptools", "wheel", "pip", "black", "ruff", "mypy", "grpcio", "protobuf",
+];
+
+const POPULAR_CARGO: &[&str] = &[
+    "serde", "serde_json", "tokio", "syn", "quote", "proc-macro2", "rand", "regex", "clap",
+    "anyhow", "thiserror", "reqwest", "hyper", "axum", "actix-web", "rocket", "warp", "tonic",
+    "tower", "tracing", "tracing-subscriber", "log", "env_logger", "chrono", "time", "uuid", "url",
+    "bytes", "futures", "async-trait", "sqlx", "diesel", "sea-orm", "rusqlite", "ring", "rustls",
+    "sha2", "hex", "base64", "toml", "serde_yaml", "walkdir", "ignore", "rayon", "crossbeam",
+    "dashmap", "parking_lot", "itertools", "once_cell", "lazy_static", "tempfile", "semver",
+];
+
+const POPULAR_GO: &[&str] = &[
+    "github.com/gin-gonic/gin",
+    "github.com/gorilla/mux",
+    "github.com/labstack/echo",
+    "github.com/gofiber/fiber",
+    "github.com/spf13/cobra",
+    "github.com/spf13/viper",
+    "github.com/stretchr/testify",
+    "github.com/sirupsen/logrus",
+    "go.uber.org/zap",
+    "github.com/google/uuid",
+    "github.com/jackc/pgx",
+    "gorm.io/gorm",
+    "github.com/redis/go-redis",
+    "github.com/aws/aws-sdk-go-v2",
+    "google.golang.org/grpc",
+    "google.golang.org/protobuf",
+    "golang.org/x/crypto",
+    "golang.org/x/net",
+    "golang.org/x/sync",
+    "golang.org/x/sys",
+    "golang.org/x/text",
+    "golang.org/x/oauth2",
+    "k8s.io/client-go",
+    "github.com/prometheus/client_golang",
+    "go.opentelemetry.io/otel",
+    "gopkg.in/yaml.v3",
+    "github.com/golang-jwt/jwt",
+    "github.com/hashicorp/hcl",
+];
+
+fn popular_list_for_ecosystem(ecosystem: &str) -> &'static [&'static str] {
+    match ecosystem.to_ascii_lowercase().as_str() {
+        "npm" | "node" | "pnpm" | "yarn" | "bun" => POPULAR_NPM,
+        "pypi" | "pip" | "python" => POPULAR_PYPI,
+        "cargo" | "crates.io" | "rust" => POPULAR_CARGO,
+        "go" | "golang" => POPULAR_GO,
+        _ => &[],
+    }
+}
+
+fn is_combosquat_of(candidate: &str, popular: &str) -> bool {
+    if popular.len() < 4 || candidate.len() <= popular.len() + 1 {
+        return false;
+    }
+    const AFFIXES: &[&str] = &[
+        "-js", "-ts", "-py", "-rs", "-go", "-cli", "-sdk", "-api", "-dev", "-pkg", "-util",
+        "-utils", "-helper", "-core", "-plus", "-pro", "-official", "py-", "node-", "go-", "rs-",
+    ];
+    for affix in AFFIXES {
+        if affix.starts_with('-') && candidate == format!("{popular}{affix}") {
+            return true;
+        }
+        if affix.ends_with('-') && candidate == format!("{affix}{popular}") {
+            return true;
+        }
+    }
+    false
+}
+
 impl Default for CompoundAntiSlopsquatEngine {
     fn default() -> Self {
-        Self::new()
+        let mut popular: Vec<String> = Vec::with_capacity(
+            POPULAR_NPM.len() + POPULAR_PYPI.len() + POPULAR_CARGO.len() + POPULAR_GO.len(),
+        );
+        for list in [POPULAR_NPM, POPULAR_PYPI, POPULAR_CARGO, POPULAR_GO] {
+            for &name in list {
+                if !popular.iter().any(|p| p.eq_ignore_ascii_case(name)) {
+                    popular.push(name.to_string());
+                }
+            }
+        }
+
+        Self {
+            popular_packages: popular,
+            custom_popular_packages: Vec::new(),
+        }
     }
 }
 
 impl CompoundAntiSlopsquatEngine {
     pub fn new() -> Self {
-        // Representative seed list of highly targeted packages across npm, pypi, cargo
-        let popular = vec![
-            "react",
-            "react-dom",
-            "lodash",
-            "express",
-            "axios",
-            "request",
-            "next",
-            "vue",
-            "angular",
-            "typescript",
-            "chalk",
-            "commander",
-            "webpack",
-            "babel",
-            "eslint",
-            "prettier",
-            "jest",
-            "mocha",
-            "socket.io",
-            "async",
-            "requests",
-            "numpy",
-            "pandas",
-            "scipy",
-            "flask",
-            "django",
-            "urllib3",
-            "cryptography",
-            "pytest",
-            "boto3",
-            "torch",
-            "tensorflow",
-            "pydantic",
-            "serde",
-            "tokio",
-            "syn",
-            "quote",
-            "rand",
-            "regex",
-            "clap",
-            "anyhow",
-        ];
-
-        Self {
-            popular_packages: popular.into_iter().map(|s| s.to_string()).collect(),
-            custom_popular_packages: Vec::new(),
-        }
+        Self::default()
     }
 
     pub fn with_popular_packages(packages: Vec<String>) -> Self {
@@ -171,49 +245,7 @@ impl CompoundAntiSlopsquatEngine {
     /// Checks the curated baseline within an ecosystem; a popular npm name must not
     /// automatically authorize an unrelated package with the same name on PyPI or Cargo.
     pub fn is_popular_package_for_ecosystem(&self, name: &str, ecosystem: &str) -> bool {
-        let ecosystem_packages: &[&str] = match ecosystem.to_ascii_lowercase().as_str() {
-            "npm" | "node" => &[
-                "react",
-                "react-dom",
-                "lodash",
-                "express",
-                "axios",
-                "request",
-                "next",
-                "vue",
-                "angular",
-                "typescript",
-                "chalk",
-                "commander",
-                "webpack",
-                "babel",
-                "eslint",
-                "prettier",
-                "jest",
-                "mocha",
-                "socket.io",
-                "async",
-            ],
-            "pypi" | "pip" | "python" => &[
-                "requests",
-                "numpy",
-                "pandas",
-                "scipy",
-                "flask",
-                "django",
-                "urllib3",
-                "cryptography",
-                "pytest",
-                "boto3",
-                "torch",
-                "tensorflow",
-                "pydantic",
-            ],
-            "cargo" | "crates.io" | "rust" => &[
-                "serde", "tokio", "syn", "quote", "rand", "regex", "clap", "anyhow",
-            ],
-            _ => &[],
-        };
+        let ecosystem_packages = popular_list_for_ecosystem(ecosystem);
         self.custom_popular_packages
             .iter()
             .any(|package| package.eq_ignore_ascii_case(name))
@@ -279,8 +311,8 @@ impl CompoundAntiSlopsquatEngine {
             };
         }
 
-        // Typosquat / Hallucination Gate: any non-established package with low adoption
-        // (< 1,000 monthly downloads) that closely mimics a popular package in the same ecosystem.
+        // Typosquat / Hallucination / Combosquatting Gate: any non-established package with low
+        // adoption (< 1,000 monthly downloads) that mimics a popular package in the same ecosystem.
         if metadata.monthly_downloads < 1_000 {
             let normalized_name = metadata.name.to_ascii_lowercase();
             for popular in self
@@ -295,12 +327,18 @@ impl CompoundAntiSlopsquatEngine {
                     }
                     let jw = strsim::jaro_winkler(&normalized_name, &normalized_popular);
                     let lev = strsim::levenshtein(&normalized_name, &normalized_popular);
-                    if jw >= 0.92 || lev <= 2 {
+                    // Length-aware edit-distance threshold prevents false positives on 3–4 char names
+                    // (e.g. `syn`, `vue`, `rand`, `clap`) while catching 1-char typos on short names
+                    // and 2-char typos or combosquats on longer names.
+                    let min_len = normalized_name.len().min(normalized_popular.len());
+                    let max_lev = if min_len <= 4 { 1 } else { 2 };
+                    let combosquat = is_combosquat_of(&normalized_name, &normalized_popular);
+                    if (min_len >= 4 && jw >= 0.92) || lev <= max_lev || combosquat {
                         return SlopsquatVerdict::Blocked {
                             gate: "CompoundTyposquatGate",
                             reason: format!(
-                                "Package '{}' is a suspected hallucination/typosquat of '{}' (similarity: {:.2}, edit_distance: {}, age: {}d, downloads: {})",
-                                metadata.name, popular, jw, lev, metadata.age_days, metadata.monthly_downloads
+                                "Package '{}' is a suspected hallucination/typosquat of '{}' (similarity: {:.2}, edit_distance: {}, combosquat: {}, age: {}d, downloads: {})",
+                                metadata.name, popular, jw, lev, combosquat, metadata.age_days, metadata.monthly_downloads
                             ),
                         };
                     }
@@ -308,18 +346,21 @@ impl CompoundAntiSlopsquatEngine {
             }
         }
 
-        // Compound Block Gate: Newly registered package name (< 14 days AND < 500 downloads)
-        // AND triggers at least one high-risk compound indicator:
-        if metadata.age_days < 14 && metadata.monthly_downloads < 500 {
-            // Indicator 2: Missing or spoofed source repository signals.
-            if !metadata.has_verified_repository_link
-                || (metadata.repository_stars == 0 && metadata.repository_commits == 0)
-            {
+        // Compound Block Gate: Newly registered package (< 14 days AND < 500 downloads).
+        // Note: Go proxy `@latest` reports latest release time rather than module creation date,
+        // so do not treat a recently-patched Go module as a brand-new slopsquat registration.
+        let is_go = metadata.ecosystem.eq_ignore_ascii_case("go")
+            || metadata.ecosystem.eq_ignore_ascii_case("golang");
+        if !is_go && metadata.age_days < 14 && metadata.monthly_downloads < 500 {
+            // Indicator 2: Missing repository link. (Do not hard-block solely on `stars == 0 &&
+            // commits == 0` when a repository link IS present, because live registry APIs do not
+            // query GitHub/GitLab star/commit counts — route those to SLSA/manual Review below.)
+            if !metadata.has_verified_repository_link {
                 return SlopsquatVerdict::Blocked {
                     gate: "CompoundProvenanceGate",
                     reason: format!(
-                        "New package '{}' lacks verified source repository provenance (0 stars, 0 commits, unverified repo link)",
-                        metadata.name
+                        "New package '{}' lacks a verified source repository link (age: {}d, downloads: {})",
+                        metadata.name, metadata.age_days, metadata.monthly_downloads
                     ),
                 };
             }
@@ -338,6 +379,29 @@ impl CompoundAntiSlopsquatEngine {
                             .to_string(),
                 };
             }
+        }
+
+        // Zero-adoption, zero-provenance packages >= 14d old on download-reporting ecosystems
+        // should require review rather than silently passing as green.
+        let reports_downloads = matches!(
+            metadata.ecosystem.to_ascii_lowercase().as_str(),
+            "npm" | "node" | "cargo" | "crates.io" | "rust"
+        );
+        if reports_downloads
+            && metadata.monthly_downloads == 0
+            && !metadata.has_verified_repository_link
+            && !metadata.has_slsa_provenance
+        {
+            return SlopsquatVerdict::Review {
+                gate: "CompoundProvenanceGate",
+                reason: format!(
+                    "Package '{}' has zero monthly downloads, no repository link, and no SLSA provenance",
+                    metadata.name
+                ),
+                containment_recommendation:
+                    "Verify package authenticity and source repository before installing."
+                        .to_string(),
+            };
         }
 
         SlopsquatVerdict::Permitted {
@@ -598,11 +662,49 @@ mod tests {
             gate: "CompoundLifecycleGate",
             reason: "New package 'evil-pkg' attempts arbitrary shell/network execution".to_string(),
         };
-        let act_life = lifecycle.suggested_action("pypi");
-        assert!(act_life.is_some());
-        assert!(act_life.unwrap().contains("--ignore-scripts"));
+        let act_life_npm = lifecycle.suggested_action("npm").unwrap();
+        assert!(act_life_npm.contains("--ignore-scripts"));
+
+        let act_life_pypi = lifecycle.suggested_action("pypi").unwrap();
+        assert!(act_life_pypi.contains("setup.py"));
+        assert!(!act_life_pypi.contains("--ignore-scripts"));
 
         let permitted = SlopsquatVerdict::Permitted { reason: "Passed" };
         assert!(permitted.suggested_action("npm").is_none());
+    }
+
+    #[test]
+    fn test_combosquatting_and_go_recent_patch_accuracy() {
+        let engine = CompoundAntiSlopsquatEngine::new();
+        let combo = PackageRegistryMetadata {
+            name: "fastapi-sdk".to_string(),
+            ecosystem: "pypi".to_string(),
+            age_days: 5,
+            monthly_downloads: 10,
+            has_verified_repository_link: true,
+            repository_stars: 0,
+            repository_commits: 0,
+            has_slsa_provenance: false,
+            has_dangerous_lifecycle_scripts: false,
+            recent_registry_404: false,
+            malicious_advisory_id: None,
+        };
+        assert!(engine.evaluate(&combo).is_blocked());
+
+        // Recently patched Go module must not be hard-blocked just because @latest Time is 2d old.
+        let go_mod = PackageRegistryMetadata {
+            name: "github.com/acme/internal-util".to_string(),
+            ecosystem: "go".to_string(),
+            age_days: 2,
+            monthly_downloads: 0,
+            has_verified_repository_link: true,
+            repository_stars: 0,
+            repository_commits: 0,
+            has_slsa_provenance: false,
+            has_dangerous_lifecycle_scripts: false,
+            recent_registry_404: false,
+            malicious_advisory_id: None,
+        };
+        assert!(!engine.evaluate(&go_mod).is_blocked());
     }
 }

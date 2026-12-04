@@ -107,6 +107,10 @@ pub enum Ecosystem {
     Go,
     #[serde(rename = "crates.io")]
     CratesIo,
+    #[serde(rename = "NuGet")]
+    NuGet,
+    #[serde(rename = "Packagist")]
+    Packagist,
     #[serde(untagged)]
     Other(String),
 }
@@ -120,6 +124,8 @@ impl Ecosystem {
             Ecosystem::RubyGems => "RubyGems",
             Ecosystem::Go => "Go",
             Ecosystem::CratesIo => "crates.io",
+            Ecosystem::NuGet => "NuGet",
+            Ecosystem::Packagist => "Packagist",
             Ecosystem::Other(s) => s.as_str(),
         }
     }
@@ -495,7 +501,7 @@ impl VulnerabilityFinding {
             }
         }
 
-        score
+        score.clamp(0.0, 100.0)
     }
 }
 

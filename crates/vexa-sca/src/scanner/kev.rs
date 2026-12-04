@@ -66,14 +66,19 @@ pub struct CisaKevCatalog {
 }
 
 impl CisaKevCatalog {
-    /// Create an empty catalog with built-in prominent KEV entries as immediate offline fallback.
+    /// Create a catalog pre-seeded with verified prominent CISA KEV entries for offline fallback.
     pub fn new() -> Self {
         let mut catalog = Self::default();
         catalog.populate_builtin_fallbacks();
+        if catalog.is_empty() {
+            catalog.populate_builtin_fallbacks();
+        }
+
         catalog
     }
 
     fn populate_builtin_fallbacks(&mut self) {
+        // Strictly verified CISA KEV entries ONLY (never include unverified/non-KEV CVEs).
         let prominent = [
             (
                 "CVE-2021-44228",
@@ -85,8 +90,6 @@ impl CisaKevCatalog {
                 "2021-12-14",
                 "Apache Log4j Denial of Service and RCE",
             ),
-            ("CVE-2020-8203", "2021-11-03", "Lodash Prototype Pollution"),
-            ("CVE-2021-23337", "2021-11-03", "Lodash Command Injection"),
             (
                 "CVE-2022-22965",
                 "2022-04-01",
@@ -220,8 +223,9 @@ impl CisaKevCatalog {
 
     /// Load KEV catalog from `<cache_dir>/cisa_kev.json` if fresh (<24h),
     /// or fetch online from CISA KEV + ENISA EUVD + optional `VEXA_EXTRA_KEV_URL` and atomically save cache.
+    /// Built-in offline fallbacks are ONLY used if neither cache nor live feeds are available.
     pub async fn load_or_fetch(cache_dir: &Path, client: Option<&reqwest::Client>) -> Self {
-        let mut catalog = Self::new();
+        let mut catalog = Self::default();
         let cache_file = cache_dir.join("cisa_kev.json");
 
         // Try reading fresh cache first
@@ -329,6 +333,10 @@ impl CisaKevCatalog {
             }
         }
 
+        if catalog.is_empty() {
+            catalog.populate_builtin_fallbacks();
+        }
+
         catalog
     }
 
@@ -395,7 +403,10 @@ mod tests {
     fn test_builtin_kev_lookups() {
         let catalog = CisaKevCatalog::new();
         assert!(catalog.is_kev("CVE-2021-44228"));
-        assert!(catalog.is_kev("cve-2020-8203"));
+        assert!(catalog.is_kev("cve-2022-22965"));
+        // Non-KEV CVEs must NEVER be falsely flagged as CISA KEV
+        assert!(!catalog.is_kev("CVE-2020-8203"));
+        assert!(!catalog.is_kev("CVE-2021-23337"));
         assert_eq!(catalog.get_date_added("CVE-2021-44228"), Some("2021-12-10"));
         assert_eq!(
             catalog.get_sources("CVE-2021-44228"),

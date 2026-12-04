@@ -79,10 +79,22 @@ pub fn upsert_mcp_server_config(mcp_json_path: &Path, arc_cmd: &str) -> Result<b
         ));
     };
 
-    let desired = serde_json::json!({
-        "command": arc_cmd,
-        "args": ["mcp-server"]
-    });
+    let is_vexa_bin = Path::new(arc_cmd)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(|s| s.eq_ignore_ascii_case("vexa"))
+        .unwrap_or(false);
+    let desired = if is_vexa_bin {
+        serde_json::json!({
+            "command": arc_cmd,
+            "args": ["mcp"]
+        })
+    } else {
+        serde_json::json!({
+            "command": arc_cmd,
+            "args": ["mcp-server"]
+        })
+    };
 
     if servers_obj.get("vexa-arc") == Some(&desired) {
         return Ok(false);
@@ -91,8 +103,46 @@ pub fn upsert_mcp_server_config(mcp_json_path: &Path, arc_cmd: &str) -> Result<b
     servers_obj.insert("vexa-arc".to_string(), desired);
     let formatted = serde_json::to_string_pretty(&root)
         .map_err(|e| format!("Failed to serialize MCP config: {e}"))?;
-    std::fs::write(mcp_json_path, formatted)
-        .map_err(|e| format!("Failed to write {}: {e}", mcp_json_path.display()))?;
+
+    // Refuse symlinks on target config file and write atomically via temp-file + rename.
+    if let Ok(meta) = std::fs::symlink_metadata(mcp_json_path) {
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "Refusing to overwrite symlink MCP config at {}",
+                mcp_json_path.display()
+            ));
+        }
+    }
+    let tmp_name = format!(
+        ".{}.tmp.{}",
+        mcp_json_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("mcp.json"),
+        uuid::Uuid::new_v4()
+    );
+    let tmp_path = mcp_json_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(tmp_name);
+    {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp_path)
+            .map_err(|e| format!("Failed to create temp MCP config {}: {e}", tmp_path.display()))?;
+        f.write_all(formatted.as_bytes())
+            .and_then(|_| f.sync_all())
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&tmp_path);
+                format!("Failed to write temp MCP config {}: {e}", tmp_path.display())
+            })?;
+    }
+    std::fs::rename(&tmp_path, mcp_json_path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        format!(
+            "Failed to atomically replace {}: {e}",
+            mcp_json_path.display()
+        )
+    })?;
     Ok(true)
 }
 

@@ -314,12 +314,43 @@ pub fn run_mcp_inventory(path: &Path, workstation: bool, json: bool) -> bool {
             format!("{} {}", cmd_str, srv.args.join(" "))
         };
         let wrapped_by_broker = full_cmd.contains("arc protect") || srv.name == "vexa-arc";
-        let arc_in_path = wrapped_by_broker || !installed_hosts.is_empty();
+        let src_lower = srv.source_file.to_string_lossy().replace('\\', "/").to_lowercase();
+        let host_for_config = if src_lower.contains("claude") {
+            Some("claude-code")
+        } else if src_lower.contains("cursor") {
+            Some("cursor")
+        } else if src_lower.contains("windsurf") {
+            Some("windsurf")
+        } else if src_lower.contains("copilot") || src_lower.contains(".vscode") {
+            Some("github-copilot")
+        } else if src_lower.contains("codex") {
+            Some("codex-cli")
+        } else if src_lower.contains("gemini") {
+            Some("gemini-cli")
+        } else if src_lower.contains("cline") {
+            Some("cline")
+        } else if src_lower.contains("kiro") {
+            Some("kiro")
+        } else if src_lower.contains("opencode") {
+            Some("opencode")
+        } else {
+            None
+        };
+        let host_hook_installed = match host_for_config {
+            Some(h) => installed_hosts.iter().any(|inst| inst == h),
+            None => false,
+        };
+        let arc_in_path = wrapped_by_broker || host_hook_installed;
 
         let org_pin = policy.mcp_schema_pins.get(&srv.name).cloned();
         let lock_pin = load_mcp_pin_from_lockfile(&lockfile_path, &srv.name);
         let (schema_pin_status, schema_hash) = if let Some(h) = org_pin {
-            ("pinned_signed_org".to_string(), Some(h))
+            let label = if matches!(policy.source, Some(PolicySource::SignedOrganization)) {
+                "pinned_signed_org"
+            } else {
+                "pinned_local_policy"
+            };
+            (label.to_string(), Some(h))
         } else if let Some(h) = lock_pin {
             ("pinned_lockfile".to_string(), Some(h))
         } else if let Some(ref h) = srv.schema_hash {
@@ -348,7 +379,7 @@ pub fn run_mcp_inventory(path: &Path, workstation: bool, json: bool) -> bool {
             "stdio" | "http" | "sse" | "http/sse"
         ) {
             "unsupported".to_string()
-        } else if wrapped_by_broker || !installed_hosts.is_empty() {
+        } else if arc_in_path {
             if policy.mode.is_preview() {
                 "observe-only".to_string()
             } else {

@@ -62,6 +62,8 @@ pub struct PackageVulnFinding {
     pub cvss_score: f64,
     /// EPSS probability score (0.0-1.0), if available.
     pub epss_score: Option<f64>,
+    /// True if listed in CISA KEV or ENISA EUVD Known Exploited Vulnerabilities catalog.
+    pub is_kev: bool,
     /// Whether the vulnerable code path is reachable from project entry points.
     pub is_reachable: bool,
     /// Three-state reachability status (`"REACHABLE"`, `"NOT_REACHABLE"`, or `"UNKNOWN"`).
@@ -82,6 +84,7 @@ impl PackageVulnFinding {
     ) -> Self {
         let severity = severity_str(finding.severity.level);
         let epss_score = finding.epss.as_ref().map(|e| e.score);
+        let is_kev = finding.is_kev;
 
         let reachability_status = finding
             .reachability
@@ -90,10 +93,11 @@ impl PackageVulnFinding {
             .unwrap_or("UNKNOWN");
         let is_reachable = reachability_status == "REACHABLE";
 
-        // Build the remediation message (FR-PKG-006)
+        // Build the remediation message (FR-PKG-006): prefer remediator target version,
+        // otherwise pick the earliest (minimal-upgrade) fixed version rather than `.last()`.
         let safe_version = remediation
             .and_then(|r| r.target_version.as_deref())
-            .or_else(|| finding.fixed_in.last().map(|s| s.as_str()));
+            .or_else(|| finding.fixed_in.first().map(|s| s.as_str()));
 
         let remediation_message = match safe_version {
             Some(ver) => format!(
@@ -112,6 +116,7 @@ impl PackageVulnFinding {
             "advisory": finding.id,
             "severity": severity,
             "epss_score": epss_score,
+            "is_kev": is_kev,
             "is_reachable": is_reachable,
             "reachability_status": reachability_status,
         })
@@ -125,6 +130,7 @@ impl PackageVulnFinding {
             severity,
             cvss_score: finding.severity.score,
             epss_score,
+            is_kev,
             is_reachable,
             reachability_status,
             fixed_in: finding.fixed_in.clone(),
@@ -162,6 +168,8 @@ pub struct PackageScanResult {
     pub has_critical_or_high: bool,
     /// True if any finding exceeds the EPSS alert threshold.
     pub has_high_epss: bool,
+    /// True if any finding is listed in CISA KEV / ENISA EUVD.
+    pub has_kev: bool,
     /// True if any finding is reachable from project entry points.
     pub has_reachable: bool,
 }
@@ -194,9 +202,9 @@ pub(crate) fn build_single_package_graph(name: &str, version: &str, ecosystem: &
 
 impl PackageScanResult {
     /// Returns `true` when the scan result should block a package installation
-    /// (i.e., any CRITICAL/HIGH severity or high-EPSS finding is present).
+    /// (i.e., any CRITICAL/HIGH severity, high-EPSS, or CISA KEV finding is present).
     pub fn should_block(&self) -> bool {
-        self.has_critical_or_high || self.has_high_epss
+        self.has_critical_or_high || self.has_high_epss || self.has_kev
     }
 
     /// Returns a single aggregated JSON-RPC error payload for all findings,
@@ -292,6 +300,7 @@ impl OsvPackageScanner {
                 findings: vec![],
                 has_critical_or_high: false,
                 has_high_epss: false,
+                has_kev: false,
                 has_reachable: false,
             });
         }
@@ -332,6 +341,7 @@ impl OsvPackageScanner {
         let has_high_epss = findings
             .iter()
             .any(|f| f.epss_score.unwrap_or(0.0) >= EPSS_ALERT_THRESHOLD);
+        let has_kev = findings.iter().any(|f| f.is_kev);
         let has_reachable = findings.iter().any(|f| f.is_reachable);
 
         Ok(PackageScanResult {
@@ -347,6 +357,7 @@ impl OsvPackageScanner {
             findings,
             has_critical_or_high,
             has_high_epss,
+            has_kev,
             has_reachable,
         })
     }
@@ -536,6 +547,7 @@ mod tests {
             findings: vec![],
             has_critical_or_high: false,
             has_high_epss: false,
+            has_kev: false,
             has_reachable: false,
         };
         assert!(clean.aggregate_jsonrpc_error().is_none());

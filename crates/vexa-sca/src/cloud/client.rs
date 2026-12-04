@@ -878,6 +878,7 @@ mod tests {
             source_project: Some("github.com/lodash/lodash".to_string()),
             scorecard_overall: Some(7.8),
             scorecard_maintained: Some(9),
+            licenses: vec!["MIT".to_string()],
             risk: PackageHealthRisk::Healthy,
             risk_reasons: vec![],
             fetched_at: "2026-11-30T00:00:00Z".to_string(),

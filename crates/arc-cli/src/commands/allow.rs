@@ -317,6 +317,31 @@ pub fn run_allow_with_options(opts: AllowCommandOptions<'_>) -> bool {
         return false;
     }
 
+    if rule == "*" || !rule.starts_with("ARC-") || rule.len() < 7 {
+        eprintln!(
+            "[Arc Allow] Denied: Wildcard or invalid rule '{}'. Specify an explicit rule ID (e.g. ARC-LTT-001, ARC-MCP-001, ARC-DLP-001).",
+            rule
+        );
+        return false;
+    }
+
+    if opts.ttl_hours == 0 || opts.ttl_hours > 8760 {
+        eprintln!(
+            "[Arc Allow] Denied: --ttl-hours must be between 1 and 8760 (got {}).",
+            opts.ttl_hours
+        );
+        return false;
+    }
+
+    if let Some(fp) = opts.schema_fingerprint {
+        if fp.len() != 64 || !fp.bytes().all(|b| b.is_ascii_hexdigit()) {
+            eprintln!(
+                "[Arc Allow] Denied: --schema-fingerprint must be a 64-character hex SHA-256 digest."
+            );
+            return false;
+        }
+    }
+
     if let Some(srv) = opts.server.or(opts.target) {
         if cfg.emergency_deny_servers.contains(srv)
             || effective_policy

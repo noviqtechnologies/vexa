@@ -214,7 +214,9 @@ impl DesktopSessionPreflight {
             return val;
         }
 
-        // Explicit override for automated testing
+        // Explicit override for automated testing — compiled ONLY in test builds so
+        // release binaries cannot be bypassed via environment variables.
+        #[cfg(test)]
         if let Ok(v) = std::env::var("ARC_FORCE_INTERACTIVE") {
             if v == "1" || v.eq_ignore_ascii_case("true") {
                 return true;
@@ -360,9 +362,12 @@ impl ApprovalModal {
         expected_pin: &str,
         mock_override: Option<&str>,
     ) -> Result<String, ApprovalPromptError> {
+        #[cfg(test)]
         let mock_val = mock_override
             .map(|s| s.to_string())
             .or_else(|| std::env::var("ARC_MOCK_APPROVAL_RESPONSE").ok());
+        #[cfg(not(test))]
+        let mock_val: Option<String> = mock_override.map(|s| s.to_string());
 
         if let Some(mock) = mock_val {
             return match mock.to_uppercase().as_str() {

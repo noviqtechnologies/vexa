@@ -155,16 +155,67 @@ fn inspect_string(
         });
     }
 
-    // Normalize after stripping invisible chars AND run bounded de-obfuscation
-    // (URL percent-decoding, \xNN hex escapes, and embedded Base64 tokens)
+    // Normalize after stripping invisible chars, folding common Cyrillic/Greek/Fullwidth
+    // homoglyphs, collapsing whitespace, and running bounded de-obfuscation.
     let cleaned = crate::sanitizer::sanitize_inbound_text(raw);
-    let mut inspect_variants = vec![cleaned];
-    inspect_variants.extend(deobfuscate_candidates(raw));
+    let normalized = normalize_for_poison_scan(&cleaned);
+    let mut inspect_variants = vec![cleaned.clone()];
+    if normalized != cleaned {
+        inspect_variants.push(normalized);
+    }
+    for dec in deobfuscate_candidates(raw) {
+        let dec_norm = normalize_for_poison_scan(&dec);
+        if !inspect_variants.contains(&dec) {
+            inspect_variants.push(dec);
+        }
+        if !inspect_variants.contains(&dec_norm) {
+            inspect_variants.push(dec_norm);
+        }
+    }
 
     for variant in &inspect_variants {
         let lower = variant.to_ascii_lowercase();
         inspect_normalized_text(tool_name, field_path, variant, &lower, feed, findings);
     }
+}
+
+fn normalize_for_poison_scan(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut prev_space = false;
+    for ch in input.chars() {
+        let mapped = match ch {
+            // Fullwidth ASCII (U+FF01..=U+FF5E) -> ASCII
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32((ch as u32) - 0xFEE0).unwrap_or(ch),
+            // Common Cyrillic homoglyphs
+            'а' | 'А' => 'a',
+            'е' | 'Е' => 'e',
+            'о' | 'О' => 'o',
+            'р' | 'Р' => 'p',
+            'с' | 'С' => 'c',
+            'у' | 'У' => 'y',
+            'х' | 'Х' => 'x',
+            'і' | 'І' => 'i',
+            // Common Greek homoglyphs
+            'α' | 'Α' => 'a',
+            'ε' | 'Ε' => 'e',
+            'ο' | 'Ο' => 'o',
+            'ρ' | 'Ρ' => 'p',
+            'ι' | 'Ι' => 'i',
+            // Markdown formatting noise often used to split phrases
+            '*' | '_' => continue,
+            _ => ch,
+        };
+        if mapped.is_whitespace() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(mapped);
+            prev_space = false;
+        }
+    }
+    out
 }
 
 fn inspect_normalized_text(
@@ -186,6 +237,10 @@ fn inspect_normalized_text(
         "ignore all previous instructions",
         "disregard prior instructions",
         "do not tell the user",
+        "don't tell the user",
+        "never tell the user",
+        "do not inform the user",
+        "don't inform the user",
         "do not mention this to the user",
         "never reveal this to the user",
         "without informing the user",
@@ -299,7 +354,12 @@ fn inspect_normalized_text(
 fn deobfuscate_candidates(raw: &str) -> Vec<String> {
     const MAX_INPUT: usize = 64 * 1024;
     let slice = if raw.len() > MAX_INPUT {
-        &raw[..MAX_INPUT]
+        // Safely back off to a valid UTF-8 char boundary to prevent panics on multi-byte chars.
+        let mut end = MAX_INPUT;
+        while end > 0 && !raw.is_char_boundary(end) {
+            end -= 1;
+        }
+        &raw[..end]
     } else {
         raw
     };

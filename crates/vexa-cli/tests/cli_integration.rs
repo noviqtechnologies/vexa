@@ -217,10 +217,10 @@ fn vexa_mcp_stdio_lists_unified_sca_and_arc_tools() {
         .expect("tools/list must return tools array");
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     for required in [
-        "scan_secrets",
-        "check_package",
-        "sca_audit",
-        "audit_ai_assets",
+        "arc_scan_secrets",
+        "arc_check_package",
+        "arc_sca_audit",
+        "arc_audit_ai_assets",
     ] {
         assert!(
             names.contains(&required),

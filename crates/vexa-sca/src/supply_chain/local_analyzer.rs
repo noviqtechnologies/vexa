@@ -670,9 +670,9 @@ impl LocalSupplyChainAnalyzer {
                                     findings.push(SupplyChainFinding {
                                         rule_id: "SC-001".to_string(),
                                         signal_name: "install_script_execution".to_string(),
-                                        severity: SeverityLevel::High,
+                                        severity: SeverityLevel::Low,
                                         message: format!(
-                                            "Package defines lifecycle install hook '{}': {}",
+                                            "First-party manifest defines lifecycle hook '{}': {}",
                                             hook, cmd
                                         ),
                                         file_path: Some(rel.clone()),
@@ -1179,7 +1179,7 @@ impl LocalSupplyChainAnalyzer {
                     rule_id: "SC-003".to_string(),
                     signal_name: "dynamic_code_eval".to_string(),
                     severity: SeverityLevel::High,
-                    message: "Dynamic code evaluation construct (eval / new Function / exec) detected in source AST".to_string(),
+                    message: "Dynamic code evaluation construct (eval / new Function / exec) detected in source file (static pattern match)".to_string(),
                     file_path: Some(path_str.clone()),
                     line: Some(line_num),
                     snippet: Some(trimmed.to_string()),
@@ -1356,7 +1356,7 @@ impl LocalSupplyChainAnalyzer {
                                         findings.push(SupplyChainFinding {
                                             rule_id: "SC-001".to_string(),
                                             signal_name: "third_party_lifecycle_script".to_string(),
-                                            severity: SeverityLevel::Medium,
+                                            severity: SeverityLevel::High,
                                             message: format!(
                                                 "Third-party dependency '{}' declares lifecycle hook '{}': {}",
                                                 pkg_name, hook, cmd

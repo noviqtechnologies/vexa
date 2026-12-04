@@ -2,6 +2,9 @@
 
 use crate::core::dep_graph::DepGraph;
 use crate::parsers::cargo_lock::CargoLockParser;
+use crate::parsers::extra_ecosystems::{
+    BunLockParser, NugetLockParser, PhpComposerLockParser, RubyGemfileLockParser,
+};
 use crate::parsers::go_sum::GoLockParser;
 use crate::parsers::package_lock::PackageLockParser;
 use crate::parsers::pnpm_lock::PnpmLockParser;
@@ -22,6 +25,9 @@ pub enum ManifestEcosystem {
     Rust,
     Go,
     Maven,
+    NuGet,
+    Ruby,
+    Php,
 }
 
 impl From<ManifestEcosystem> for Ecosystem {
@@ -32,6 +38,9 @@ impl From<ManifestEcosystem> for Ecosystem {
             ManifestEcosystem::Rust => Ecosystem::CratesIo,
             ManifestEcosystem::Go => Ecosystem::Go,
             ManifestEcosystem::Maven => Ecosystem::Maven,
+            ManifestEcosystem::NuGet => Ecosystem::NuGet,
+            ManifestEcosystem::Ruby => Ecosystem::RubyGems,
+            ManifestEcosystem::Php => Ecosystem::Packagist,
         }
     }
 }
@@ -42,13 +51,17 @@ pub fn ecosystem_for_manifest_name(file_name: &str) -> Option<ManifestEcosystem>
         | "package-lock.json"
         | "yarn.lock"
         | "pnpm-lock.yaml"
-        | "pnpm-lock.yml" => Some(ManifestEcosystem::Npm),
+        | "pnpm-lock.yml"
+        | "bun.lock" => Some(ManifestEcosystem::Npm),
         "requirements.txt" | "uv.lock" | "poetry.lock" | "Pipfile.lock" => {
             Some(ManifestEcosystem::Python)
         }
         "Cargo.lock" => Some(ManifestEcosystem::Rust),
         "go.mod" | "go.sum" => Some(ManifestEcosystem::Go),
         "pom.xml" | "gradle.lockfile" => Some(ManifestEcosystem::Maven),
+        "packages.lock.json" => Some(ManifestEcosystem::NuGet),
+        "Gemfile.lock" => Some(ManifestEcosystem::Ruby),
+        "composer.lock" => Some(ManifestEcosystem::Php),
         _ => None,
     }
 }
@@ -59,6 +72,7 @@ pub fn manifest_priority_rank(file_name: &str) -> usize {
         "package-lock.json" => 2,
         "pnpm-lock.yaml" | "pnpm-lock.yml" => 3,
         "yarn.lock" => 4,
+        "bun.lock" => 5,
 
         "uv.lock" => 1,
         "poetry.lock" => 2,
@@ -72,6 +86,10 @@ pub fn manifest_priority_rank(file_name: &str) -> usize {
 
         "gradle.lockfile" => 1,
         "pom.xml" => 2,
+
+        "packages.lock.json" => 1,
+        "Gemfile.lock" => 1,
+        "composer.lock" => 1,
 
         _ => 99,
     }
@@ -87,6 +105,8 @@ pub enum ManifestType {
     YarnLock,
     #[serde(rename = "pnpm-lock")]
     PnpmLock,
+    #[serde(rename = "bun-lock")]
+    BunLock,
     #[serde(rename = "python-requirements")]
     PythonRequirements,
     #[serde(rename = "rust-cargo-lock")]
@@ -95,6 +115,12 @@ pub enum ManifestType {
     GoModSum,
     #[serde(rename = "java-maven-pom")]
     JavaMavenPom,
+    #[serde(rename = "dotnet-nuget-lock")]
+    NugetLock,
+    #[serde(rename = "ruby-gemfile-lock")]
+    RubyGemfileLock,
+    #[serde(rename = "php-composer-lock")]
+    PhpComposerLock,
 }
 
 impl ManifestType {
@@ -104,10 +130,14 @@ impl ManifestType {
             ManifestType::NpmPackageLock => "npm-package-lock",
             ManifestType::YarnLock => "yarn-lock",
             ManifestType::PnpmLock => "pnpm-lock",
+            ManifestType::BunLock => "bun-lock",
             ManifestType::PythonRequirements => "python-requirements",
             ManifestType::RustCargoLock => "rust-cargo-lock",
             ManifestType::GoModSum => "go-mod-sum",
             ManifestType::JavaMavenPom => "java-maven-pom",
+            ManifestType::NugetLock => "dotnet-nuget-lock",
+            ManifestType::RubyGemfileLock => "ruby-gemfile-lock",
+            ManifestType::PhpComposerLock => "php-composer-lock",
         }
     }
 }
@@ -178,6 +208,7 @@ fn discover_recursive(dir: &Path, depth: usize, max_depth: usize, results: &mut 
         "yarn.lock",
         "pnpm-lock.yaml",
         "pnpm-lock.yml",
+        "bun.lock",
         "requirements.txt",
         "uv.lock",
         "poetry.lock",
@@ -187,6 +218,9 @@ fn discover_recursive(dir: &Path, depth: usize, max_depth: usize, results: &mut 
         "go.sum",
         "gradle.lockfile",
         "pom.xml",
+        "packages.lock.json",
+        "Gemfile.lock",
+        "composer.lock",
     ];
 
     for s in &supported {
@@ -278,6 +312,22 @@ pub fn parse_manifest_at(
         "pom.xml" | "gradle.lockfile" => {
             let graph = PomXmlParser::parse(manifest_path)?;
             Ok((ManifestType::JavaMavenPom, graph))
+        }
+        "bun.lock" => {
+            let graph = BunLockParser::parse_file(manifest_path, include_dev)?;
+            Ok((ManifestType::BunLock, graph))
+        }
+        "packages.lock.json" => {
+            let graph = NugetLockParser::parse_file(manifest_path)?;
+            Ok((ManifestType::NugetLock, graph))
+        }
+        "Gemfile.lock" => {
+            let graph = RubyGemfileLockParser::parse_file(manifest_path)?;
+            Ok((ManifestType::RubyGemfileLock, graph))
+        }
+        "composer.lock" => {
+            let graph = PhpComposerLockParser::parse_file(manifest_path, include_dev)?;
+            Ok((ManifestType::PhpComposerLock, graph))
         }
         _ => Err(format!(
             "Unsupported manifest file: {}",

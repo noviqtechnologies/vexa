@@ -138,8 +138,9 @@ impl AstPatternEngine {
     }
 
     /// Inspects the diff or content buffer of a FileWrite / FileEdit action in < 8ms,
-    /// using Aho-Corasick prefiltering + Tree-sitter AST verification (JS/TS/Python)
-    /// to eliminate false positives in comments and non-executable string literals.
+    /// using Aho-Corasick prefiltering + regex matching + pure-Rust AST context verification
+    /// (`oxc_parser` for JS/TS, `rustpython-parser` for Python) to eliminate false positives
+    /// in comments, docstrings, and non-executable string literals.
     pub fn scan_diff(&self, content: &str) -> Vec<AstPatternFinding> {
         self.scan_diff_for_path(None, content)
     }

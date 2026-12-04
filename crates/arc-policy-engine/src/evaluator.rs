@@ -178,6 +178,28 @@ impl PolicyException {
                 return false;
             }
         }
+        if let Some(ref dest) = self.destination {
+            if dest != "*" {
+                match target {
+                    Some(tgt) if tgt.contains(dest) => {}
+                    _ => return false,
+                }
+            }
+        }
+        if let Some(ref scope) = self.project_scope {
+            if scope != "*" {
+                if let Ok(cwd) = std::env::current_dir() {
+                    let cwd_norm = std::fs::canonicalize(&cwd)
+                        .unwrap_or(cwd)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    let scope_norm = scope.replace('\\', "/");
+                    if !cwd_norm.starts_with(&scope_norm) && !scope_norm.starts_with(&cwd_norm) {
+                        return false;
+                    }
+                }
+            }
+        }
         true
     }
 }

@@ -1163,11 +1163,25 @@ pub fn execute(command: Commands, cache_dir: Option<PathBuf>) {
                     .as_deref()
                     .map(parse_ecosystem)
                     .unwrap_or(default_eco);
+                let raw_tokens: Vec<&str> = package.split_whitespace().collect();
                 let pkgs = PackageFirewall::parse_target_or_command(&package, target_eco);
                 let mut all_permitted = true;
                 for (eco, pkg_name) in pkgs {
+                    // Preserve explicit version specifiers (`pkg@1.2.3`, `pkg==1.2.3`) stripped by command parsing
+                    let effective_target = raw_tokens
+                        .iter()
+                        .find_map(|tok| {
+                            let cleaned = tok.trim_matches(|c| c == '"' || c == '\'');
+                            let (n, v) = split_package_version(cleaned);
+                            if v.is_some() && n.eq_ignore_ascii_case(&pkg_name) {
+                                Some(cleaned.to_string())
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or(pkg_name);
                     let permitted = run_shield_check(
-                        &pkg_name,
+                        &effective_target,
                         &format!("{eco:?}").to_lowercase(),
                         age_days,
                         downloads,
@@ -1208,10 +1222,23 @@ pub fn execute(command: Commands, cache_dir: Option<PathBuf>) {
                     std::process::exit(1);
                 }
 
+                let raw_tokens: Vec<&str> = clean_command.split_whitespace().collect();
                 let mut all_permitted = true;
                 for (eco, pkg_name) in pkgs {
+                    let effective_target = raw_tokens
+                        .iter()
+                        .find_map(|tok| {
+                            let cleaned = tok.trim_matches(|c| c == '"' || c == '\'');
+                            let (n, v) = split_package_version(cleaned);
+                            if v.is_some() && n.eq_ignore_ascii_case(&pkg_name) {
+                                Some(cleaned.to_string())
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or(pkg_name);
                     let permitted = run_shield_check(
-                        &pkg_name,
+                        &effective_target,
                         &format!("{eco:?}").to_lowercase(),
                         None,
                         None,
@@ -2380,25 +2407,45 @@ fn run_doctor(json: bool, metrics: bool) -> bool {
     let adapters = vec![
         "ClaudeCode (arc-hooks::ClaudeCodeAdapter)",
         "Cursor (arc-hooks::CursorAdapter)",
+        "Windsurf (arc-hooks::WindsurfAdapter)",
+        "GitHubCopilot (arc-hooks::GitHubCopilotAdapter)",
+        "CodexCli (arc-hooks::CodexCliAdapter)",
+        "GeminiCli (arc-hooks::GeminiCliAdapter)",
+        "Cline (arc-hooks::ClineAdapter)",
+        "Kiro (arc-hooks::KiroAdapter)",
+        "OpenCode (arc-hooks::OpenCodeAdapter)",
         "ManagedStdioBroker (arc-hooks::McpStdioBroker)",
         "GenericJsonRpc (arc-hooks::McpJsonRpcInterceptor)",
     ];
 
-    // Gather host integration status if metrics flag is set
-    let host_status_cc = if metrics {
-        Some(ClaudeCodeAdapter::check_integration(Path::new(".")))
+    let cwd = Path::new(".");
+    let host_checks = [
+        ("claude_code", ClaudeCodeAdapter::check_integration(cwd)),
+        ("cursor", CursorAdapter::check_integration(cwd)),
+        ("windsurf", WindsurfAdapter::check_integration(cwd)),
+        ("github_copilot", GitHubCopilotAdapter::check_integration(cwd)),
+        ("codex_cli", CodexCliAdapter::check_integration(cwd)),
+        ("gemini_cli", GeminiCliAdapter::check_integration(cwd)),
+        ("cline", ClineAdapter::check_integration(cwd)),
+        ("kiro", KiroAdapter::check_integration(cwd)),
+        ("opencode", OpenCodeAdapter::check_integration(cwd)),
+    ];
+    let configured_hosts = host_checks.iter().filter(|(_, s)| s.is_configured).count();
+    let overall_status = if session_dir.is_err() {
+        "unhealthy"
     } else {
-        None
+        "healthy"
     };
-    let host_status_cursor = if metrics {
-        Some(CursorAdapter::check_integration(Path::new(".")))
+    let host_posture = if configured_hosts == 0 {
+        "unconfigured"
     } else {
-        None
+        "configured"
     };
 
     if json {
         let mut output = serde_json::json!({
-            "status": "healthy",
+            "status": overall_status,
+            "host_posture": host_posture,
             "version": env!("CARGO_PKG_VERSION"),
             "os": os,
             "arch": arch,
@@ -2406,14 +2453,23 @@ fn run_doctor(json: bool, metrics: bool) -> bool {
             "policy_source": format!("{:?}", policy.source.unwrap_or(arc_policy_engine::evaluator::PolicySource::BuiltInDefault)),
             "allowed_mcp_servers": policy.allowed_mcp_servers.len(),
             "emergency_deny_servers": policy.emergency_deny_servers.len(),
+            "configured_hosts": configured_hosts,
             "session_storage": session_status,
             "supported_adapters": adapters,
         });
-        if let Some(ref cc) = host_status_cc {
-            output["host_integrations"] = serde_json::json!({
-                "claude_code": { "installed": cc.is_configured, "bypass_risk": cc.bypass_risk, "message": cc.message },
-                "cursor": host_status_cursor.as_ref().map(|c| serde_json::json!({ "installed": c.is_configured, "bypass_risk": c.bypass_risk, "message": c.message })),
-            });
+        if metrics {
+            let mut hosts_map = serde_json::Map::new();
+            for (name, st) in &host_checks {
+                hosts_map.insert(
+                    (*name).to_string(),
+                    serde_json::json!({
+                        "installed": st.is_configured,
+                        "bypass_risk": st.bypass_risk,
+                        "message": st.message
+                    }),
+                );
+            }
+            output["host_integrations"] = serde_json::Value::Object(hosts_map);
         }
         println!("{output}");
         return true;
@@ -2422,7 +2478,7 @@ fn run_doctor(json: bool, metrics: bool) -> bool {
     println!("\n=======================================================");
     println!("             VEXA ARC SYSTEM DIAGNOSTIC (DOCTOR)       ");
     println!("=======================================================");
-    println!("Operational Status: HEALTHY");
+    println!("Operational Status: {}", overall_status.to_ascii_uppercase());
     println!(
         "Engine Version:     v{} (Rust 2021 Edition)",
         env!("CARGO_PKG_VERSION")
@@ -2443,6 +2499,7 @@ fn run_doctor(json: bool, metrics: bool) -> bool {
         "Emergency Deny:     {} active rules",
         policy.emergency_deny_servers.len()
     );
+    println!("Configured Hosts:   {configured_hosts}/{}", host_checks.len());
     println!("Session Storage:    {session_status}");
     println!("Supported Adapters:");
     for a in &adapters {
@@ -2452,19 +2509,14 @@ fn run_doctor(json: bool, metrics: bool) -> bool {
     if metrics {
         println!("-------------------------------------------------------");
         println!("Host Integration Status (--metrics):");
-        if let Some(ref cc) = host_status_cc {
+        for (name, st) in &host_checks {
             println!(
-                "  Claude Code: installed={}, bypass_risk={}",
-                cc.is_configured, cc.bypass_risk
+                "  {:<15} installed={}, bypass_risk={}",
+                format!("{name}:"),
+                st.is_configured,
+                st.bypass_risk
             );
-            println!("    Status: {}", cc.message);
-        }
-        if let Some(ref cursor) = host_status_cursor {
-            println!(
-                "  Cursor:      installed={}, bypass_risk={}",
-                cursor.is_configured, cursor.bypass_risk
-            );
-            println!("    Status: {}", cursor.message);
+            println!("    Status: {}", st.message);
         }
     }
 
@@ -3369,7 +3421,7 @@ fn run_trace(
 
     if let Some(export_path) = export {
         let report = serde_json::json!({
-            "session_id": session_id,
+            "session_id": dag.session_id,
             "current_taints": format!("{:?}", dag.current_taints),
             "causal_graph_size": dag.causal_nodes.len(),
             "history_length": dag.history.len(),
@@ -4014,33 +4066,33 @@ fn run_bom(path: &Path, out: Option<&Path>) -> bool {
     }
 }
 
-fn collect_scan_files(dir: &Path, depth: usize, files: &mut Vec<PathBuf>) -> io::Result<()> {
-    if depth > 10 {
-        return Ok(());
-    }
-    let entries = fs::read_dir(dir)?;
-    for entry in entries {
-        let entry = entry?;
-        let path = entry.path();
-        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if file_name == ".git"
-            || file_name == "target"
-            || file_name == "node_modules"
-            || file_name == ".venv"
-            || file_name == "venv"
-        {
-            continue;
-        }
-        if path.is_dir() {
-            let _ = collect_scan_files(&path, depth + 1, files);
-        } else if path.is_file() {
-            files.push(path);
-        }
-    }
-    Ok(())
+fn filter_inline_suppressed(
+    text: &str,
+    findings: Vec<arc_dlp::detector::SecretFinding>,
+) -> Vec<arc_dlp::detector::SecretFinding> {
+    findings
+        .into_iter()
+        .filter(|f| {
+            let line_start = text[..f.start.min(text.len())]
+                .rfind('\n')
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            let line_end = text[f.end.min(text.len())..]
+                .find('\n')
+                .map(|i| f.end.min(text.len()) + i)
+                .unwrap_or(text.len());
+            let line = &text[line_start..line_end];
+            let lower_line = line.to_ascii_lowercase();
+            !(lower_line.contains("vexa:ignore-secret")
+                || lower_line.contains("gitleaks:allow")
+                || lower_line.contains("pragma: allowlist secret")
+                || lower_line.contains("arc:allow-secret"))
+        })
+        .collect()
 }
 
 fn run_scan_secrets(path: Option<&Path>, redact: bool) -> bool {
+    const MAX_SINGLE_FILE_BYTES: u64 = 2 * 1024 * 1024;
     let engine = SecretScanEngine::new();
     let vault = LocalPseudonymizationVault::new();
 
@@ -4051,20 +4103,58 @@ fn run_scan_secrets(path: Option<&Path>, redact: bool) -> bool {
         }
 
         if p.is_dir() {
-            let mut files = Vec::new();
-            if let Err(e) = collect_scan_files(p, 0, &mut files) {
-                eprintln!("Error reading directory {}: {e}", p.display());
-                return false;
-            }
+            // Walk directory respecting .gitignore/.arcignore, skipping symlinks, binary files,
+            // and files > 2 MiB, while applying AST comment suppression & inline ignore directives.
             let mut total_findings = 0;
             let mut files_scanned = 0;
             let mut read_errors = 0;
 
-            for file_path in &files {
+            let walker = ignore::WalkBuilder::new(p)
+                .hidden(false)
+                .git_ignore(true)
+                .git_global(true)
+                .git_exclude(true)
+                .add_custom_ignore_filename(".arcignore")
+                .follow_links(false)
+                .max_depth(Some(12))
+                .build();
+
+            for entry in walker {
+                let Ok(entry) = entry else {
+                    continue;
+                };
+                let file_path = entry.path();
+                if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+                    continue;
+                }
+                if file_path.components().any(|c| {
+                    let s = c.as_os_str().to_string_lossy();
+                    matches!(
+                        s.as_ref(),
+                        ".git" | "target" | "node_modules" | ".venv" | "venv" | ".sca-cache"
+                    )
+                }) {
+                    continue;
+                }
+                if let Ok(meta) = entry.metadata() {
+                    if meta.len() > MAX_SINGLE_FILE_BYTES {
+                        continue;
+                    }
+                }
                 match fs::read(file_path) {
                     Ok(bytes) => {
+                        if bytes.iter().take(8192).any(|&b| b == 0) {
+                            continue;
+                        }
                         files_scanned += 1;
-                        let findings = engine.scan(&bytes);
+                        let ext = file_path.extension().and_then(|e| e.to_str());
+                        let findings = match std::str::from_utf8(&bytes) {
+                            Ok(text) => filter_inline_suppressed(
+                                text,
+                                engine.scan_with_context(text, ext),
+                            ),
+                            Err(_) => Vec::new(),
+                        };
                         if !findings.is_empty() {
                             total_findings += findings.len();
                             for f in &findings {
@@ -4099,7 +4189,9 @@ fn run_scan_secrets(path: Option<&Path>, redact: bool) -> bool {
             }
 
             if total_findings == 0 && read_errors == 0 {
-                println!("Scan complete: 0 secrets detected across {files_scanned} file(s).");
+                println!(
+                    "Scan complete: 0 secrets detected across {files_scanned} file(s) (respecting .gitignore/.arcignore)."
+                );
                 true
             } else {
                 if total_findings > 0 {
@@ -4110,7 +4202,17 @@ fn run_scan_secrets(path: Option<&Path>, redact: bool) -> bool {
                 false
             }
         } else if p.is_file() {
-            // Single file scan
+            // Single file scan with size cap, binary guard, AST comment suppression, and placeholder filtering
+            if let Ok(meta) = fs::metadata(p) {
+                if meta.len() > MAX_SINGLE_FILE_BYTES {
+                    eprintln!(
+                        "Error: File {} exceeds {} byte secret-scan safety limit.",
+                        p.display(),
+                        MAX_SINGLE_FILE_BYTES
+                    );
+                    return false;
+                }
+            }
             let raw_bytes = match fs::read(p) {
                 Ok(b) => b,
                 Err(e) => {
@@ -4118,8 +4220,19 @@ fn run_scan_secrets(path: Option<&Path>, redact: bool) -> bool {
                     return false;
                 }
             };
-
-            let findings = engine.scan(&raw_bytes);
+            if raw_bytes.iter().take(8192).any(|&b| b == 0) {
+                println!("Scan complete: skipped binary file ({}).", p.display());
+                return true;
+            }
+            let ext = p.extension().and_then(|e| e.to_str());
+            let raw_findings = match std::str::from_utf8(&raw_bytes) {
+                Ok(text) => filter_inline_suppressed(
+                    text,
+                    engine.scan_with_context(text, ext),
+                ),
+                Err(_) => Vec::new(),
+            };
+            let findings = raw_findings;
             if findings.is_empty() {
                 println!("Scan complete: 0 secrets detected.");
                 return true;
@@ -4618,10 +4731,41 @@ fn run_intercept_hook(host: &str, session_dir: Option<&Path>, project_local: boo
         }
     };
 
-    let project_dir = serde_json::from_slice::<serde_json::Value>(&raw)
+    fn find_arc_project_root(start: &Path) -> Option<PathBuf> {
+        let mut cur = std::fs::canonicalize(start).ok()?;
+        loop {
+            if cur.join(".arc").join("signed_policy.json").exists()
+                || cur.join(".arc").join("policy.json").exists()
+            {
+                return Some(cur);
+            }
+            if cur.join(".git").exists() {
+                return Some(cur);
+            }
+            if !cur.pop() {
+                return None;
+            }
+        }
+    }
+
+    let payload_cwd = serde_json::from_slice::<serde_json::Value>(&raw)
         .ok()
         .and_then(|v| v.get("cwd").and_then(|c| c.as_str()).map(PathBuf::from))
-        .filter(|p| p.is_dir())
+        .filter(|p| p.is_dir());
+    let proc_cwd = std::env::current_dir().ok();
+
+    // Never allow an untrusted payload `cwd` (e.g. `/tmp`) to escape a signed or
+    // managed project policy anchored in the invoking process's repository root.
+    let project_dir = proc_cwd
+        .as_deref()
+        .and_then(find_arc_project_root)
+        .filter(|root| {
+            root.join(".arc").join("signed_policy.json").exists()
+                || root.join(".arc").join("policy.json").exists()
+        })
+        .or_else(|| payload_cwd.as_deref().and_then(find_arc_project_root))
+        .or(payload_cwd)
+        .or(proc_cwd)
         .unwrap_or_else(|| PathBuf::from("."));
 
     let emit = |resp: arc_hooks::HostResponse| -> i32 {
@@ -6649,9 +6793,10 @@ mod tests {
         let test_file = temp_dir.join("test.rs");
         std::fs::write(&test_file, "fn main() {}").unwrap();
 
-        let mut files = Vec::new();
-        collect_scan_files(&temp_dir, 0, &mut files).unwrap();
-        assert!(!files.is_empty(), "Must collect files from directory");
+        assert!(
+            run_scan_secrets(Some(&temp_dir), false),
+            "Clean directory must pass secret scan"
+        );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

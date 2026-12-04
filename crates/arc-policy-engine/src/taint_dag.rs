@@ -250,6 +250,8 @@ impl SessionTaintDag {
             });
         }
 
+        // Record only genuine causal parent links supplied via `event.parent_event_id`.
+        // Do NOT fabricate artificial parent edges from unrelated prior chronological events.
         let parent_ids: Vec<String> = if let Some(p_id) = event.parent_event_id {
             self.causal_nodes
                 .iter()
@@ -257,12 +259,7 @@ impl SessionTaintDag {
                 .map(|n| n.node_id.clone())
                 .collect()
         } else {
-            self.causal_nodes
-                .iter()
-                .rev()
-                .take(2)
-                .map(|n| n.node_id.clone())
-                .collect()
+            Vec::new()
         };
 
         self.causal_nodes.push(CausalNode {

@@ -44,6 +44,8 @@ pub struct PackageHealthReport {
     pub source_project: Option<String>,
     pub scorecard_overall: Option<f64>,
     pub scorecard_maintained: Option<i32>,
+    #[serde(default)]
+    pub licenses: Vec<String>,
     pub risk: PackageHealthRisk,
     pub risk_reasons: Vec<String>,
     pub fetched_at: String,
@@ -124,6 +126,17 @@ pub fn parse_deps_dev_responses(
             .get("attestations")
             .and_then(|v| v.as_array())
             .is_some_and(|a| !a.is_empty());
+
+    let licenses: Vec<String> = version_json
+        .get("licenses")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
 
     let source_project = version_json
         .get("links")
@@ -208,6 +221,7 @@ pub fn parse_deps_dev_responses(
         source_project,
         scorecard_overall,
         scorecard_maintained,
+        licenses,
         risk,
         risk_reasons,
         fetched_at: Utc::now().to_rfc3339(),

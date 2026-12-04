@@ -483,6 +483,10 @@ pub enum Commands {
         #[arg(long)]
         offline_db: Option<PathBuf>,
 
+        /// Path to an OpenVEX v0.2.0 JSON document to suppress not_affected/fixed findings
+        #[arg(long, visible_alias = "openvex")]
+        vex: Option<PathBuf>,
+
         /// API base URL override for cloud facts upload
         #[arg(long)]
         api_url: Option<String>,
@@ -643,6 +647,10 @@ pub enum Commands {
         #[arg(long)]
         offline_db: Option<PathBuf>,
 
+        /// Path to an OpenVEX v0.2.0 JSON document to suppress not_affected/fixed findings
+        #[arg(long, visible_alias = "openvex")]
+        vex: Option<PathBuf>,
+
         /// API base URL override for cloud facts upload
         #[arg(long)]
         api_url: Option<String>,
@@ -704,6 +712,10 @@ pub enum Commands {
         /// Preview changes and PR details without modifying files or opening PR
         #[arg(long)]
         dry_run: bool,
+
+        /// Allow major-version (potentially breaking) dependency upgrades and overrides
+        #[arg(long, visible_alias = "major")]
+        allow_breaking: bool,
     },
 
     /// Audit open source licenses and copyleft risks
@@ -762,9 +774,9 @@ pub enum Commands {
         severity_threshold: Option<SeverityLevel>,
     },
 
-    /// Scan container image archive (.tar/.tar.gz), rootfs directory, or Dockerfile for OS package vulnerabilities
+    /// Scan a remote OCI image (e.g. alpine:3.20, ghcr.io/org/app:v1), container .tar/.tar.gz archive, rootfs directory, or Dockerfile
     Container {
-        /// Target image archive (.tar/.tar.gz), rootfs directory, or Dockerfile (defaults to current directory)
+        /// Target OCI image reference, .tar/.tar.gz archive, rootfs directory, or Dockerfile (defaults to current directory)
         #[arg(default_value = ".")]
         target: PathBuf,
 
@@ -1272,6 +1284,7 @@ pub async fn execute(command: Commands, cache_dir: Option<PathBuf>) {
             branch,
             base,
             dry_run,
+            allow_breaking,
         } => {
             println!(
                 "Analyzing project at {} for fixable vulnerabilities...",
@@ -1287,6 +1300,34 @@ pub async fn execute(command: Commands, cache_dir: Option<PathBuf>) {
 
             if output.remediations.is_empty() {
                 println!("No fixable vulnerabilities found.");
+                return;
+            }
+
+            let mut filtered_remediations = Vec::new();
+            let mut skipped_breaking = 0usize;
+            for rem in &output.remediations {
+                let is_major = rem.action_type == "UPGRADE_DIRECT_MAJOR"
+                    || rem.target_version.as_deref().is_some_and(|tv| {
+                        crate::core::semver_utils::classify_semver_change(&rem.current_version, tv).1
+                    });
+                if is_major && !allow_breaking {
+                    skipped_breaking += 1;
+                    continue;
+                }
+                filtered_remediations.push(rem.clone());
+            }
+
+            if skipped_breaking > 0 {
+                println!(
+                    "{} Skipped {} major-version (potentially breaking) remediation(s). Pass {} to apply them.",
+                    "ℹ".cyan().bold(),
+                    skipped_breaking,
+                    "--allow-breaking".bold()
+                );
+            }
+
+            if filtered_remediations.is_empty() {
+                println!("No non-breaking fixes available. Re-run with --allow-breaking to apply major upgrades.");
                 return;
             }
 
@@ -1314,7 +1355,7 @@ pub async fn execute(command: Commands, cache_dir: Option<PathBuf>) {
             } else {
                 None
             };
-            match patcher::apply_fixes(target_dir, manifest_type, &output.remediations, dry_run) {
+            match patcher::apply_fixes(target_dir, manifest_type, &filtered_remediations, dry_run) {
                 Ok(patch_res) => {
                     let target_desc = match manifest_type {
                         crate::parsers::detector::ManifestType::RustCargoLock => {
@@ -1816,6 +1857,7 @@ pub async fn execute(command: Commands, cache_dir: Option<PathBuf>) {
             upload,
             open,
             offline_db,
+            vex,
             api_url,
             sast,
             secrets,
@@ -1870,6 +1912,7 @@ pub async fn execute(command: Commands, cache_dir: Option<PathBuf>) {
                 is_ci_profile: false,
                 max_source_files,
                 offline_db: offline_db.clone(),
+                vex_file: vex.clone(),
             };
 
             match scan_project_with_code_security(
@@ -2414,6 +2457,7 @@ pub async fn execute(command: Commands, cache_dir: Option<PathBuf>) {
             upload,
             open,
             offline_db,
+            vex,
             api_url,
             sast,
             secrets,
@@ -2468,6 +2512,7 @@ pub async fn execute(command: Commands, cache_dir: Option<PathBuf>) {
                 is_ci_profile: true,
                 max_source_files,
                 offline_db: offline_db.clone(),
+                vex_file: vex.clone(),
             };
 
             match scan_project_with_code_security(
@@ -3651,7 +3696,7 @@ ignore:
             let node_id = format!("{}:{}@{}", ecosystem, pkg_name, version);
             graph.add_node(
                 node_id.clone(),
-                target_pkg.id,
+                target_pkg.id.clone(),
                 crate::core::dep_graph::NodeInfo {
                     scope: "prod".to_string(),
                     path: None,
@@ -3692,21 +3737,80 @@ ignore:
                 }
             }
 
-            // 3. Maintenance & Quality Score (0-100)
-            let mut maintenance_score: i32 = 85;
-            if is_typosquat {
-                maintenance_score = 25;
+            // 3 & 4. Real Maintenance & License Scores via Google deps.dev + OpenSSF Scorecard
+            let http_client = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(10))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new());
+            let health_map = crate::supply_chain::package_health::assess_packages(
+                std::slice::from_ref(&target_pkg),
+                &cache_dir,
+                &http_client,
+            )
+            .await;
+            let health_report = health_map.get(&target_pkg.id);
+
+            if let Some(hr) = health_report {
+                if hr.is_deprecated {
+                    supply_chain_score = std::cmp::max(0, supply_chain_score - 35);
+                }
+                if hr.has_slsa_provenance {
+                    supply_chain_score = std::cmp::min(100, supply_chain_score + 5);
+                }
             }
 
-            // 4. License Score (0-100)
-            let license_score: i32 = 100;
+            let maintenance_score: Option<i32> = if is_typosquat {
+                Some(25)
+            } else if let Some(hr) = health_report {
+                if let Some(sc) = hr.scorecard_overall {
+                    let mut m = (sc * 10.0).round() as i32;
+                    if hr.is_deprecated {
+                        m = std::cmp::min(m, 25);
+                    }
+                    if hr.scorecard_maintained == Some(0) {
+                        m = std::cmp::min(m, 40);
+                    }
+                    Some(m.clamp(0, 100))
+                } else if hr.is_deprecated {
+                    Some(20)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
 
-            // Composite
-            let composite = ((supply_chain_score as f64 * 0.35)
-                + (vuln_score as f64 * 0.35)
-                + (maintenance_score as f64 * 0.15)
-                + (license_score as f64 * 0.15))
-                .round() as i32;
+            let detected_license: Option<String> = health_report
+                .and_then(|hr| {
+                    if hr.licenses.is_empty() {
+                        None
+                    } else {
+                        Some(hr.licenses.join(" OR "))
+                    }
+                });
+
+            let license_score: Option<i32> = detected_license.as_deref().map(|raw_lic| {
+                let cat = LicenseScanner::categorize_license(raw_lic);
+                match cat.category {
+                    crate::licenses::license_scanner::LicenseCategory::Permissive => 100,
+                    crate::licenses::license_scanner::LicenseCategory::WeakCopyleft => 70,
+                    crate::licenses::license_scanner::LicenseCategory::StrongCopyleft => 30,
+                    crate::licenses::license_scanner::LicenseCategory::Unknown => 50,
+                }
+            });
+
+            // Dynamic weighted composite across ONLY available dimensions (never fabricated scores)
+            let mut weighted_sum = (supply_chain_score as f64 * 0.35) + (vuln_score as f64 * 0.35);
+            let mut total_weight = 0.70_f64;
+            if let Some(m) = maintenance_score {
+                weighted_sum += m as f64 * 0.15;
+                total_weight += 0.15;
+            }
+            if let Some(l) = license_score {
+                weighted_sum += l as f64 * 0.15;
+                total_weight += 0.15;
+            }
+            let composite = (weighted_sum / total_weight).round() as i32;
 
             let grade = if composite >= 90 {
                 "A+"
@@ -3731,6 +3835,11 @@ ignore:
                     "vulnerability_score": vuln_score,
                     "maintenance_score": maintenance_score,
                     "license_score": license_score,
+                    "detected_license": detected_license,
+                    "is_deprecated": health_report.map(|h| h.is_deprecated),
+                    "has_slsa_provenance": health_report.map(|h| h.has_slsa_provenance),
+                    "openssf_scorecard": health_report.and_then(|h| h.scorecard_overall),
+                    "source_project": health_report.and_then(|h| h.source_project.clone()),
                     "is_typosquat": is_typosquat,
                     "is_kev": has_kev,
                     "vulnerabilities_count": vulns_count,
@@ -3770,6 +3879,8 @@ ignore:
                         "(Typosquat warning)"
                     } else if !remote_hooks.is_empty() {
                         "(Suspicious install hook)"
+                    } else if health_report.is_some_and(|h| h.is_deprecated) {
+                        "(Deprecated upstream)"
                     } else {
                         "(Clean)"
                     }
@@ -3780,8 +3891,28 @@ ignore:
                     vulns_count,
                     if has_kev { ", CISA KEV detected!" } else { "" }
                 );
-                println!("    [●] Maintenance Quality: {}/100", maintenance_score);
-                println!("    [●] License Compliance : {}/100", license_score);
+                match maintenance_score {
+                    Some(m) => {
+                        let sc_detail = health_report
+                            .and_then(|h| h.scorecard_overall)
+                            .map(|s| format!(" (OpenSSF Scorecard {:.1}/10)", s))
+                            .unwrap_or_default();
+                        println!("    [●] Maintenance Quality: {}/100{}", m, sc_detail);
+                    }
+                    None => println!(
+                        "    [●] Maintenance Quality: N/A (OpenSSF Scorecard unavailable)"
+                    ),
+                }
+                match license_score {
+                    Some(l) => println!(
+                        "    [●] License Compliance : {}/100 ({})",
+                        l,
+                        detected_license.as_deref().unwrap_or("Unknown")
+                    ),
+                    None => println!(
+                        "    [●] License Compliance : N/A (Upstream license metadata unavailable)"
+                    ),
+                }
                 if !remote_hooks.is_empty() {
                     println!("\n  {}", "Detected Package Hooks:".red().bold());
                     for h in &remote_hooks {

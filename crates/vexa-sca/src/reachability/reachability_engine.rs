@@ -662,7 +662,24 @@ impl ReachabilityEngine {
                 Some(ReasonCode::SourceUnavailable),
             )
         } else if vuln.is_transitive {
-            if self.are_all_transitive_parent_paths_unreachable(vuln) {
+            let transitive_sites = if let Some(ref targets) = target_functions {
+                crate::reachability::transitive_callgraph::find_transitive_call_sites(
+                    &self.source_dir,
+                    &self.ast_index,
+                    vuln,
+                    targets,
+                )
+            } else {
+                Vec::new()
+            };
+
+            if !transitive_sites.is_empty() {
+                prod_call_sites.extend(transitive_sites);
+                (
+                    ReachabilityStatus::Reachable,
+                    Some(ReasonCode::DirectUsageFound),
+                )
+            } else if self.are_all_transitive_parent_paths_unreachable(vuln) {
                 (
                     ReachabilityStatus::Unreachable,
                     Some(ReasonCode::AnalysisCompleteNoUsage),

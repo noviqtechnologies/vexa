@@ -204,6 +204,10 @@ pub struct SecretScanEngine {
     regex_npm: Regex,
     regex_db_uri: Regex,
     regex_vexa_token: Regex,
+    regex_gitlab_pat: Regex,
+    regex_hf_token: Regex,
+    regex_sendgrid: Regex,
+    regex_slack_webhook: Regex,
 }
 
 impl Default for SecretScanEngine {
@@ -218,10 +222,24 @@ impl SecretScanEngine {
             "AKIA",
             "ASIA",
             "ghp_",
+            "gho_",
+            "ghu_",
+            "ghs_",
+            "ghr_",
             "github_pat_",
+            "glpat-",
+            "hf_",
+            "SG.",
+            "hooks.slack.com/services/",
             "sk-ant-api",
             "sk-proj-",
+            "sk-svcacct-",
+            "sk-",
             "xoxb-",
+            "xoxp-",
+            "xoxa-",
+            "xoxr-",
+            "xoxs-",
             "-----BEGIN ",
             "eyJ",
             "sk_live_",
@@ -233,7 +251,12 @@ impl SecretScanEngine {
             "postgresql://",
             "mysql://",
             "mongodb://",
+            "mongodb+srv://",
             "redis://",
+            "rediss://",
+            "amqp://",
+            "amqps://",
+            "mssql://",
             "vexasec_",
             "vexa_pat_",
             "sktsec_",
@@ -255,11 +278,11 @@ impl SecretScanEngine {
             ac_ci,
             regex_aws_key: Regex::new(r"\bAKIA[0-9A-Z]{16}\b").unwrap(),
             regex_aws_secret: Regex::new(r#"(?i)(?:aws_secret_access_key|secret_key|aws_secret)\s*[:=]\s*["']?([A-Za-z0-9/+=]{40})["']?"#).unwrap(),
-            regex_github_pat: Regex::new(r"\bghp_[0-9a-zA-Z]{36}\b").unwrap(),
+            regex_github_pat: Regex::new(r"\bgh[pousr]_[0-9a-zA-Z]{36}\b").unwrap(),
             regex_github_fine: Regex::new(r"\bgithub_pat_[0-9a-zA-Z_]{82}\b").unwrap(),
             regex_anthropic: Regex::new(r"\bsk-ant-api[0-9a-zA-Z_-]{40,}\b").unwrap(),
-            regex_openai: Regex::new(r"\bsk-proj-[0-9a-zA-Z_-]{40,}\b").unwrap(),
-            regex_slack: Regex::new(r"\bxoxb-[0-9]{10,13}-[0-9a-zA-Z]{24}\b").unwrap(),
+            regex_openai: Regex::new(r"\bsk-(?:proj-|svcacct-)?[0-9a-zA-Z_-]{40,}\b").unwrap(),
+            regex_slack: Regex::new(r"\bxox[baprs]-[0-9]{10,13}-[0-9a-zA-Z-]{16,}\b").unwrap(),
             regex_private_key: Regex::new(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----[\s\S]+?-----END (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----").unwrap(),
             regex_jwt: Regex::new(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b").unwrap(),
             regex_aws_session: Regex::new(r"\bASIA[0-9A-Z]{16}\b").unwrap(),
@@ -267,8 +290,12 @@ impl SecretScanEngine {
             regex_gcp: Regex::new(r"\bAIza[0-9A-Za-z\-_]{35}\b").unwrap(),
             regex_pypi: Regex::new(r"\bpypi-[A-Za-z0-9_-]{50,}\b").unwrap(),
             regex_npm: Regex::new(r"\bnpm_[A-Za-z0-9]{36}\b").unwrap(),
-            regex_db_uri: Regex::new(r#"\b(?:postgres|postgresql|mysql|mongodb|redis)://[A-Za-z0-9_.-]+:[^@\s"']+@[A-Za-z0-9_.-]+"#).unwrap(),
+            regex_db_uri: Regex::new(r#"\b(?:postgres|postgresql|mysql|mongodb\+srv|mongodb|rediss|redis|amqps|amqp|mssql)://[A-Za-z0-9_.-]+:[^@\s"']+@[A-Za-z0-9_.-]+"#).unwrap(),
             regex_vexa_token: Regex::new(r"\b(?:vexasec_[A-Za-z0-9_\-]{16,}|vexa_pat_[A-Za-z0-9_\-]{16,}|sktsec_[A-Za-z0-9_\-]{16,})\b").unwrap(),
+            regex_gitlab_pat: Regex::new(r"\bglpat-[0-9a-zA-Z_\-]{20,}\b").unwrap(),
+            regex_hf_token: Regex::new(r"\bhf_[A-Za-z0-9]{30,}\b").unwrap(),
+            regex_sendgrid: Regex::new(r"\bSG\.[A-Za-z0-9_\-]{22}\.[A-Za-z0-9_\-]{43}\b").unwrap(),
+            regex_slack_webhook: Regex::new(r"https://hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]+").unwrap(),
         }
     }
 
@@ -476,6 +503,50 @@ impl SecretScanEngine {
                 end: mat.end(),
                 confidence: 95,
                 snippet: mask_secret(mat.as_str()),
+            });
+        }
+
+        // GitLab Personal Access Token
+        for mat in self.regex_gitlab_pat.find_iter(text) {
+            findings.push(SecretFinding {
+                detector: "SEC-GLB-001",
+                start: mat.start(),
+                end: mat.end(),
+                confidence: 95,
+                snippet: mask_secret(mat.as_str()),
+            });
+        }
+
+        // Hugging Face Access Token
+        for mat in self.regex_hf_token.find_iter(text) {
+            findings.push(SecretFinding {
+                detector: "SEC-HF-001",
+                start: mat.start(),
+                end: mat.end(),
+                confidence: 95,
+                snippet: mask_secret(mat.as_str()),
+            });
+        }
+
+        // SendGrid API Key
+        for mat in self.regex_sendgrid.find_iter(text) {
+            findings.push(SecretFinding {
+                detector: "SEC-SGD-001",
+                start: mat.start(),
+                end: mat.end(),
+                confidence: 95,
+                snippet: mask_secret(mat.as_str()),
+            });
+        }
+
+        // Slack Incoming Webhook URL
+        for mat in self.regex_slack_webhook.find_iter(text) {
+            findings.push(SecretFinding {
+                detector: "SEC-SLK-002",
+                start: mat.start(),
+                end: mat.end(),
+                confidence: 95,
+                snippet: "https://hooks.slack.com/services/***".to_string(),
             });
         }
 

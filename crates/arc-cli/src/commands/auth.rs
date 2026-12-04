@@ -36,8 +36,10 @@ pub fn run_auth_login_with_quiet(
 
     let mut org_slug = VexaCloudAuth::get_org_slug();
     let mut user_email = None;
+    let mut verified_online = false;
 
     if !VexaCloudAuth::is_offline() {
+        let mut auth_rejected: Option<(u16, String)> = None;
         if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -55,7 +57,9 @@ pub fn run_auth_login_with_quiet(
                         .send()
                         .await
                     {
-                        if resp.status().is_success() {
+                        let code = resp.status();
+                        if code.is_success() {
+                            verified_online = true;
                             if let Ok(info) = resp.json::<serde_json::Value>().await {
                                 if let Some(o) = info.get("org_slug").and_then(|v| v.as_str()) {
                                     org_slug = Some(o.to_string());
@@ -64,10 +68,31 @@ pub fn run_auth_login_with_quiet(
                                     user_email = Some(e.to_string());
                                 }
                             }
+                        } else if code.as_u16() == 401 || code.as_u16() == 403 {
+                            let body = resp.text().await.unwrap_or_default();
+                            auth_rejected = Some((code.as_u16(), body));
                         }
                     }
                 }
             });
+        }
+        if let Some((status, body)) = auth_rejected {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "authenticated": false,
+                        "verified": false,
+                        "error": format!("Token rejected by Vexa Cloud (HTTP {status})"),
+                        "details": body,
+                    })
+                );
+            } else {
+                eprintln!(
+                    "[Arc Auth] Authentication failed: Vexa Cloud rejected token (HTTP {status}). Credentials were NOT saved."
+                );
+            }
+            return false;
         }
     }
 
@@ -93,6 +118,7 @@ pub fn run_auth_login_with_quiet(
             "{}",
             serde_json::json!({
                 "authenticated": true,
+                "verified": verified_online,
                 "org_slug": org_slug,
                 "user_email": user_email,
                 "credentials_path": path.display().to_string(),
@@ -100,7 +126,11 @@ pub fn run_auth_login_with_quiet(
             })
         );
     } else {
-        println!("✔ Authenticated with Vexa Cloud ({base_url})");
+        if verified_online {
+            println!("✔ Authenticated and verified with Vexa Cloud ({base_url})");
+        } else {
+            println!("✔ Saved Vexa Cloud credentials (offline/unverified; {base_url})");
+        }
         if let Some(ref org) = org_slug {
             println!("  Organization: {org}");
         }

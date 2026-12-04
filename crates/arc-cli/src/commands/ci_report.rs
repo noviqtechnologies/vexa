@@ -82,10 +82,14 @@ pub fn generate_ci_report_with_options(
         .map_err(|e| format!("Discovery audit failed: {e}"))?;
 
     let lockfile_path = path.join(".arc").join("mcp-pins.lock");
+    let active_policy = arc_policy_engine::evaluator::PolicyConfig::try_load_with_precedence(Some(path)).ok();
     let mut unpinned_mcp_servers = Vec::new();
     for srv in &audit.mcp_servers {
         let pinned_in_lock = load_mcp_pin_from_lockfile(&lockfile_path, &srv.name).is_some();
-        if srv.schema_hash.is_none() && !pinned_in_lock {
+        let pinned_in_policy = active_policy
+            .as_ref()
+            .is_some_and(|p| p.mcp_schema_pins.contains_key(&srv.name));
+        if srv.schema_hash.is_none() && !pinned_in_lock && !pinned_in_policy {
             unpinned_mcp_servers.push(srv.name.clone());
         }
     }
@@ -361,7 +365,11 @@ pub fn build_vexa_facts_payload(path: &Path, report: &CiReport) -> serde_json::V
             0,
             "AI-Workspace".to_string(),
             String::new(),
-            "PASS".to_string(),
+            if report.passed {
+                "PASS".to_string()
+            } else {
+                "FAIL".to_string()
+            },
             String::new(),
             Vec::new(),
         ),
@@ -588,12 +596,24 @@ pub fn build_arc_inventory_payload(path: &Path, report: &CiReport) -> serde_json
         );
         payload["exposed_secrets_count"] = serde_json::json!(report.secrets.len());
         payload["unpinned_mcp_count"] = serde_json::json!(report.unpinned_mcp_servers.len());
-        let risk_band = if !report.secrets.is_empty() || !report.unicode_anomalies.is_empty() {
-            "CRITICAL"
+        let audit_rank = match audit.overall_risk_band {
+            arc_core::mcp_profile::RiskBand::Critical => 3,
+            arc_core::mcp_profile::RiskBand::High => 2,
+            arc_core::mcp_profile::RiskBand::Medium => 1,
+            arc_core::mcp_profile::RiskBand::Low => 0,
+        };
+        let ci_rank = if !report.secrets.is_empty() || !report.unicode_anomalies.is_empty() {
+            3
         } else if !report.unpinned_mcp_servers.is_empty() {
-            "HIGH"
+            2
         } else {
-            "LOW"
+            0
+        };
+        let risk_band = match audit_rank.max(ci_rank) {
+            3 => "CRITICAL",
+            2 => "HIGH",
+            1 => "MEDIUM",
+            _ => "LOW",
         };
         payload["overall_risk_band"] = serde_json::json!(risk_band);
         return payload;

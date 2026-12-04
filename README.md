@@ -118,7 +118,7 @@ Vexa uses a 3-tier CLI layout designed for clarity and multi-product growth:
 | Command | Purpose |
 | :--- | :--- |
 | `vexa auth <login\|status\|logout>` | Manage Vexa Cloud authentication (`~/.vexa/credentials.json`) |
-| `vexa mcp` | Launch unified stdio MCP server (`scan_secrets`, `check_package`, `sca_audit`, `audit_ai_assets`) |
+| `vexa mcp` | Launch workspace-confined unified stdio MCP server (`arc_scan_secrets`, `arc_check_package`, `arc_sca_audit`, `arc_audit_ai_assets`, plus legacy unprefixed aliases) |
 | `vexa doctor [--json] [--metrics]` | Diagnose installation, IDE hooks, policies, and storage health |
 | `vexa usage [--json]` | Display scan volume quota and plan usage |
 | `vexa db verify --offline-db <file>` | Verify Ed25519 signature of an offline `.vexadb` advisory bundle |
@@ -128,13 +128,13 @@ Vexa uses a 3-tier CLI layout designed for clarity and multi-product growth:
 
 | Command | Purpose |
 | :--- | :--- |
-| `vexa sca scan [path]` | Scan dependencies, licenses, SAST, and secrets (JSON, SARIF, Markdown, HTML, CycloneDX/SPDX SBOM) |
-| `vexa sca ci [path]` | Fail-closed CI/CD gate profile (exits `3` on incomplete data or advisory outage) |
+| `vexa sca scan [path]` | Scan dependencies (npm/pnpm/yarn/bun, PyPI, Cargo, Go, Maven/Gradle, NuGet, RubyGems, Packagist), licenses, SAST, secrets, and OpenVEX (`--vex`) |
+| `vexa sca ci [path]` | Fail-closed CI/CD gate profile (exits `3` on incomplete data or advisory outage; supports `--vex`) |
 | `vexa sca wrap <pm> <args...>` | Pre-install package manager firewall (`npm`, `pnpm`, `yarn`, `bun`, `pip`, `uv`, `cargo`) |
-| `vexa sca fix` | Same-major lockfile remediation with byte-for-byte rollback on install failure |
+| `vexa sca fix [--allow-breaking]` | Safe-by-default same-major lockfile remediation with rollback (opt in to major upgrades via `--allow-breaking`) |
 | `vexa sca licenses` | Audit open-source licenses and copyleft risk |
-| `vexa sca container <target>` | Scan container `.tar`/`.tar.gz`, rootfs, or Dockerfile (Alpine APK, Debian DPKG, Distroless) |
-| `vexa sca score <pkg>` | Package health & supply-chain risk scorecard (0–100) |
+| `vexa sca container <target>` | Scan remote OCI images (`alpine:3.20`, `ghcr.io/org/app:v1`), `.tar`/`.tar.gz` archives, rootfs (APK/Wolfi/Chainguard, DPKG, RPM + app lockfiles), or audit Dockerfile misconfigurations |
+| `vexa sca score <pkg>` | Package health & supply-chain scorecard (0–100) backed by OSV, CISA KEV, Google `deps.dev`, OpenSSF Scorecard, and SPDX license risk |
 | `vexa sca diff <base> [head]` | Show only newly introduced findings between two git refs |
 | `vexa sca explain <id>` | Explain severity, KEV/EPSS, CWE/OWASP, reachability, and fix for a finding |
 | `vexa sca graph` / `test` / `init` | Visualize dependency graph, test a single `pkg@version`, or scaffold GitHub Actions workflow |
@@ -145,10 +145,10 @@ Vexa uses a 3-tier CLI layout designed for clarity and multi-product growth:
 | :--- | :--- |
 | `vexa arc setup` | One-command workstation onboarding (Device Flow login, IDE hooks, signed policy sync) |
 | `vexa arc init` | Project onboarding: create `.arc/policy.json`, install IDE hooks, and run baseline audit |
-| `vexa arc audit [--path <path>] [--workstation]` | Zero-touch AI & MCP asset discovery across repos and developer workstations |
-| `vexa arc bom` | Export CycloneDX v1.6 AI-BOM |
-| `vexa arc scan-secrets` | Scan files, directories, or stdin for leaked credentials with optional redaction |
-| `vexa arc shield` | Evaluate packages for AI slopsquatting / hallucination and advisories |
+| `vexa arc audit [--path <path>] [--workstation]` | Zero-touch AI & MCP asset discovery (JSON/JSONC, Codex `config.toml`, `AGENTS.md`/`CLAUDE.md`/`GEMINI.md`/`SKILL.md`, ML weights) across repos and workstations |
+| `vexa arc bom` | Export CycloneDX v1.6 AI-BOM (`$schema`, `modelCard`, unique `bom-ref`s, RFC 3987 IRI `endpoints`, SHA-256 `hashes`, `dependencies`) |
+| `vexa arc scan-secrets` | Scan files, directories (`.gitignore`/`.arcignore`-aware, AST comment suppression), or stdin for leaked credentials with optional redaction |
+| `vexa arc shield` | Evaluate packages for OpenSSF `MAL-*`, AI slopsquatting/combosquatting (npm/PyPI/Cargo/Go), CISA KEV, EPSS, and OSV advisories |
 | `vexa arc protect` | Fail-closed MCP stdio / HTTP runtime proxy with process containment |
 | `vexa arc host` / `intercept` | Manage and execute pre-execution hooks across 9 AI coding hosts |
 | `vexa arc policy` / `allow` | Sync Ed25519-signed org policies, run policy tests/simulations, and manage scoped allowlists |

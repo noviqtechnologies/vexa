@@ -49,6 +49,8 @@ pub struct ScanOptions {
     pub max_source_files: Option<usize>,
     /// Optional path to verified Ed25519-signed offline advisory bundle (.vexadb).
     pub offline_db: Option<PathBuf>,
+    /// Optional path to an OpenVEX v0.2.0 JSON document to suppress `not_affected`/`fixed` findings.
+    pub vex_file: Option<PathBuf>,
 }
 
 impl Default for ScanOptions {
@@ -66,6 +68,7 @@ impl Default for ScanOptions {
             is_ci_profile: false,
             max_source_files: None,
             offline_db: None,
+            vex_file: None,
         }
     }
 }
@@ -184,8 +187,32 @@ pub async fn scan_project(
         PolicyEngine::default()
     };
 
-    let (mut active, suppressed) =
+    let (mut active, mut suppressed) =
         policy_engine.filter_vulnerabilities(&raw_scan_result.vulnerabilities, None);
+
+    // 3b. Apply OpenVEX v0.2.0 Suppressions (`--vex`)
+    if let Some(ref vex_path) = options.vex_file {
+        let vex_rules = crate::reporters::openvex::load_openvex_suppressions(vex_path)?;
+        let mut remaining = Vec::with_capacity(active.len());
+        for v in active {
+            if let Some(rule) = vex_rules.iter().find(|r| r.matches(&v)) {
+                suppressed.push(SuppressedFinding {
+                    vulnerability: v,
+                    suppression: crate::policy::policy_engine::SuppressionMatch {
+                        rule_id: format!("OPENVEX:{}", rule.vulnerability_id),
+                        reason: format!("OpenVEX ({}): {}", rule.status, rule.justification),
+                        expires: "N/A (OpenVEX)".to_string(),
+                        owner: "vendor-vex".to_string(),
+                        ticket: vex_path.display().to_string(),
+                        created: None,
+                    },
+                });
+            } else {
+                remaining.push(v);
+            }
+        }
+        active = remaining;
+    }
 
     // 4. Run Reachability Analysis & Usage Signals (FR-001, FR-007a)
     // Scope each source file to its nearest-ancestor manifest directory so monorepo

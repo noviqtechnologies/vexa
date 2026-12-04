@@ -9,7 +9,7 @@ use std::path::Path;
 
 pub fn format_severity_badge(level: SeverityLevel) -> ColoredString {
     match level {
-        SeverityLevel::Critical => " CRITICAL ".on_red().white().bold(),
+        SeverityLevel::Critical => "[CRITICAL]".on_red().white().bold(),
         SeverityLevel::High => "[HIGH]".red().bold(),
         SeverityLevel::Medium => "[MEDIUM]".yellow().bold(),
         SeverityLevel::Low => "[LOW]".blue().bold(),
@@ -450,7 +450,10 @@ pub fn render_terminal_report(
                 v.title.bold(),
                 cve_str
             );
-            println!("   ID          : {} [{}]", id_display, score_str);
+            println!(
+                "   ID          : {} [{} | Priority {:.1}]",
+                id_display, score_str, v.priority_score
+            );
             println!(
                 "   Package     : {}@{} ({}{})",
                 v.package.magenta(),
@@ -507,6 +510,15 @@ pub fn render_terminal_report(
                         "Unreachable in application source code (vulnerable functions not called)"
                             .green()
                     );
+                } else if reach.status == ReachabilityStatus::Unknown {
+                    let reason = reach
+                        .reason_code
+                        .map(|rc| format!(" ({:?})", rc))
+                        .unwrap_or_default();
+                    println!(
+                        "   Execution   : {}",
+                        format!("Not mapped / inconclusive{}", reason).dimmed()
+                    );
                 }
             }
 
@@ -560,7 +572,7 @@ pub fn render_terminal_report(
         println!(
             "\n {} Run {} to automatically patch manifest/overrides!",
             " TIP ".on_green().white().bold(),
-            "vexa fix".bold()
+            "vexa sca fix".bold()
         );
     }
 

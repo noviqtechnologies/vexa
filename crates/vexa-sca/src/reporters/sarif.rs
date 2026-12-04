@@ -13,11 +13,18 @@ pub fn format_sarif_report(
 ) -> String {
     let manifest_uri = manifest_file
         .map(|p| {
-            // Normalize path to forward slashes for cross-platform SARIF URI compliance
-            p.file_name()
-                .map(|f| f.to_string_lossy().to_string())
-                .unwrap_or_else(|| p.to_string_lossy().replace('\\', "/"))
+            // Preserve relative POSIX paths (e.g. "frontend/package-lock.json") for monorepo
+            // GitHub Code Scanning deep links; only fall back to file_name() for absolute paths.
+            if p.is_absolute() {
+                p.file_name()
+                    .map(|f| f.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "package-lock.json".to_string())
+            } else {
+                let norm = p.to_string_lossy().replace('\\', "/");
+                norm.trim_start_matches("./").to_string()
+            }
         })
+        .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "package-lock.json".to_string());
 
     let mut rules = Vec::new();
@@ -25,7 +32,7 @@ pub fn format_sarif_report(
     let mut results = Vec::new();
 
     // Map remediation advice by package for quick lookup
-    let rem_map: HashMap<&str, &RemediationAction> = remediations
+    let _rem_map: HashMap<&str, &RemediationAction> = remediations
         .iter()
         .map(|r| (r.package.as_str(), r))
         .collect();
@@ -45,18 +52,16 @@ pub fn format_sarif_report(
                 SeverityLevel::Low | SeverityLevel::Unknown => "note",
             };
 
-            let help_text = if let Some(target) = vuln.fixed_in.first() {
-                format!("Upgrade {} to version {} or higher.", vuln.package, target)
-            } else if let Some(rem) = rem_map.get(vuln.package.as_str()) {
-                rem.advice.clone()
+            let help_text = if !vuln.fixed_in.is_empty() {
+                format!("Upgrade affected package to a patched release (e.g. {}).", vuln.fixed_in.join(", "))
             } else {
-                format!("No fixed version currently published for {}.", vuln.package)
+                "No fixed version currently published; monitor upstream advisory or apply compensating controls.".to_string()
             };
 
             let help_md = format!(
-                "### Remediation\n\n{}\n\n**Package**: `{}` ({})\n**Severity Score**: {:.1}\n**References**:\n{}",
+                "### Remediation\n\n{}\n\n**Advisory**: `{}` ({})\n**Severity Score**: {:.1}\n**References**:\n{}",
                 help_text,
-                vuln.pkg_id,
+                rule_id,
                 vuln.ecosystem,
                 vuln.severity.score,
                 vuln.references
@@ -65,6 +70,18 @@ pub fn format_sarif_report(
                     .collect::<Vec<_>>()
                     .join("\n")
             );
+
+            let precision = if vuln
+                .reachability
+                .as_ref()
+                .is_some_and(|r| r.status == ReachabilityStatus::Reachable)
+            {
+                "high"
+            } else if !vuln.is_transitive {
+                "medium"
+            } else {
+                "low"
+            };
 
             let mut tags = vec![
                 "security".to_string(),
@@ -97,7 +114,7 @@ pub fn format_sarif_report(
                 "properties": {
                     "security-severity": format!("{:.1}", vuln.severity.score),
                     "tags": tags,
-                    "precision": "high"
+                    "precision": precision
                 }
             });
 
@@ -195,6 +212,129 @@ pub fn format_sarif_report(
         results.push(result_obj);
     }
 
+    // Export Supply Chain & Behavioral Risk Signals into SARIF
+    for sc in &scan_result.supply_chain_findings {
+        let rule_id = sc.rule_id.clone();
+        let (sarif_level, sec_score) = match sc.severity {
+            SeverityLevel::Critical => ("error", "9.5"),
+            SeverityLevel::High => ("error", "7.8"),
+            SeverityLevel::Medium => ("warning", "5.5"),
+            SeverityLevel::Low | SeverityLevel::Unknown => ("note", "3.0"),
+        };
+        let rule_index = if let Some(&idx) = rule_id_to_index.get(&rule_id) {
+            idx
+        } else {
+            let idx = rules.len();
+            rule_id_to_index.insert(rule_id.clone(), idx);
+            let mut tags = vec![
+                "security".to_string(),
+                "supply-chain".to_string(),
+                sc.signal_name.clone(),
+            ];
+            if let Some(tax) = vexa_core::ai_taxonomy::map_rule_id(&rule_id) {
+                tags.extend(tax.to_tags());
+            }
+            rules.push(json!({
+                "id": rule_id,
+                "name": sc.signal_name,
+                "shortDescription": { "text": format!("Supply Chain Signal: {}", sc.signal_name) },
+                "fullDescription": { "text": sc.message },
+                "defaultConfiguration": { "level": sarif_level },
+                "properties": {
+                    "security-severity": sec_score,
+                    "tags": tags,
+                    "precision": "medium"
+                }
+            }));
+            idx
+        };
+
+        let loc_uri = sc
+            .file_path
+            .as_deref()
+            .map(|p| p.replace('\\', "/").trim_start_matches("./").to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| manifest_uri.clone());
+        let line_no = sc.line.unwrap_or(1).max(1);
+
+        results.push(json!({
+            "ruleId": rule_id,
+            "ruleIndex": rule_index,
+            "level": sarif_level,
+            "message": { "text": sc.message },
+            "locations": [{
+                "physicalLocation": {
+                    "artifactLocation": { "uri": loc_uri, "uriBaseId": "%SRCROOT%" },
+                    "region": { "startLine": line_no }
+                }
+            }],
+            "properties": {
+                "category": "SUPPLY_CHAIN",
+                "signalName": sc.signal_name
+            }
+        }));
+    }
+
+    // Export First-Party SAST & Secret Findings into SARIF
+    for cf in &scan_result.code_findings {
+        let rule_id = cf.rule_id.clone();
+        let sev = SeverityLevel::from_str_loose(&cf.severity);
+        let (sarif_level, sec_score) = match sev {
+            SeverityLevel::Critical => ("error", "9.5"),
+            SeverityLevel::High => ("error", "7.8"),
+            SeverityLevel::Medium => ("warning", "5.5"),
+            SeverityLevel::Low | SeverityLevel::Unknown => ("note", "3.0"),
+        };
+        let rule_index = if let Some(&idx) = rule_id_to_index.get(&rule_id) {
+            idx
+        } else {
+            let idx = rules.len();
+            rule_id_to_index.insert(rule_id.clone(), idx);
+            let mut tags = vec!["security".to_string(), cf.category.to_lowercase()];
+            if let Some(cwe) = &cf.cwe {
+                tags.push(cwe.clone());
+            }
+            rules.push(json!({
+                "id": rule_id,
+                "name": cf.rule_id.replace('-', "_"),
+                "shortDescription": { "text": cf.title },
+                "fullDescription": { "text": cf.remediation.as_deref().unwrap_or(&cf.title) },
+                "defaultConfiguration": { "level": sarif_level },
+                "properties": {
+                    "security-severity": sec_score,
+                    "tags": tags,
+                    "precision": "medium"
+                }
+            }));
+            idx
+        };
+
+        let loc_uri = cf.file_path.replace('\\', "/").trim_start_matches("./").to_string();
+        let line_no = cf.line.max(1);
+        let msg = if let Some(rem) = &cf.remediation {
+            format!("{}. {}", cf.title, rem)
+        } else {
+            cf.title.clone()
+        };
+
+        results.push(json!({
+            "ruleId": rule_id,
+            "ruleIndex": rule_index,
+            "level": sarif_level,
+            "message": { "text": msg },
+            "locations": [{
+                "physicalLocation": {
+                    "artifactLocation": { "uri": loc_uri, "uriBaseId": "%SRCROOT%" },
+                    "region": { "startLine": line_no }
+                }
+            }],
+            "properties": {
+                "category": cf.category,
+                "cwe": cf.cwe
+            }
+        }));
+    }
+
     let sarif_data = json!({
         "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json",
         "version": "2.1.0",
@@ -278,5 +418,44 @@ mod tests {
             res["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
             "package-lock.json"
         );
+    }
+
+    #[test]
+    fn test_sarif_exports_sast_secrets_supply_chain_and_relative_paths() {
+        let mut scan_result = ScanResult::default();
+        scan_result.supply_chain_findings.push(
+            crate::supply_chain::local_analyzer::SupplyChainFinding {
+                rule_id: "SC-014".to_string(),
+                signal_name: "github_actions_unpinned_ref".to_string(),
+                severity: SeverityLevel::Medium,
+                message: "Unpinned action".to_string(),
+                file_path: Some(".github/workflows/ci.yml".to_string()),
+                line: Some(12),
+                snippet: None,
+            },
+        );
+        scan_result.code_findings.push(
+            crate::scanner::sast::CodeFinding {
+                rule_id: "VEXA-SAST-001".to_string(),
+                category: "SAST".to_string(),
+                severity: "HIGH".to_string(),
+                title: "Command injection".to_string(),
+                cwe: Some("CWE-78".to_string()),
+                file_path: "src/app.ts".to_string(),
+                line: 42,
+                matched_sink: Some("exec(cmd)".to_string()),
+                remediation: Some("Use execFile".to_string()),
+            },
+        );
+        let sarif_str = format_sarif_report(
+            &scan_result,
+            &[],
+            Some(Path::new("frontend/package-lock.json")),
+        );
+        let parsed: Value = serde_json::from_str(&sarif_str).expect("Valid SARIF JSON");
+        let results = parsed["runs"][0]["results"].as_array().unwrap();
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0]["ruleId"], "SC-014");
+        assert_eq!(results[1]["ruleId"], "VEXA-SAST-001");
     }
 }

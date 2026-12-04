@@ -129,6 +129,9 @@ impl LockfilePatcher {
         let pm = Self::detect_package_manager(project_dir);
         let mut changes = PatchChanges::default();
         let mut modified = false;
+        let mut warnings: Vec<String> = Vec::new();
+        let mut seen_override_majors: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
 
         let dep_sections = [
             "dependencies",
@@ -197,6 +200,16 @@ impl LockfilePatcher {
                 }
             } else {
                 let new_ver = format!("^{}", target_version);
+                if let Some(prev_ver) = seen_override_majors.get(&rem.package) {
+                    if prev_ver != &new_ver {
+                        warnings.push(format!(
+                            "Skipped conflicting override for '{}' ({} vs existing {}); resolve multi-major transitive versions via parent upgrade or scoped overrides.",
+                            rem.package, new_ver, prev_ver
+                        ));
+                        continue;
+                    }
+                }
+                seen_override_majors.insert(rem.package.clone(), new_ver.clone());
                 Self::insert_manager_override(&mut pkg_json, pm, &rem.package, &new_ver);
                 let (change, is_breaking) =
                     classify_semver_change(&rem.current_version, target_version);
@@ -239,7 +252,7 @@ impl LockfilePatcher {
             modified,
             backup_file,
             changes,
-            warnings: vec![],
+            warnings,
         })
     }
 

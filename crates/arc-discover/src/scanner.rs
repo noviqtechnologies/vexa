@@ -16,6 +16,8 @@ pub struct DiscoveredMcpServer {
     pub source_file: PathBuf,
     pub transport: String, // stdio or http/sse
     pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     pub args: Vec<String>,
     pub env_keys: Vec<String>,
     pub schema_hash: Option<String>,
@@ -315,7 +317,7 @@ impl DiscoveryScanner {
 
         let elapsed = start.elapsed().as_millis() as u64;
 
-        // Determine overall risk band: highest band among MCP servers or High if actionable production secrets found
+        // Determine overall risk band: highest band among MCP servers, production secrets, or supply-chain signals
         let mut highest_band = RiskBand::Low;
         for s in &mcp_servers {
             if s.profile.band > highest_band {
@@ -324,6 +326,18 @@ impl DiscoveryScanner {
         }
         if !exposed_secrets.is_empty() && highest_band < RiskBand::High {
             highest_band = RiskBand::High;
+        }
+        for sig in &supply_chain_signals {
+            let sev = sig.severity.to_ascii_lowercase();
+            let sig_band = match sev.as_str() {
+                "critical" => RiskBand::Critical,
+                "high" => RiskBand::High,
+                "medium" => RiskBand::Medium,
+                _ => RiskBand::Low,
+            };
+            if sig_band > highest_band {
+                highest_band = sig_band;
+            }
         }
 
         let total_assets = mcp_servers.len() + agent_skills.len() + model_assets.len();
@@ -686,29 +700,55 @@ impl DiscoveryScanner {
         test_or_doc_secrets: &mut Vec<ExposedSecretFinding>,
     ) {
         let lower = file_name.to_lowercase();
+        let path_norm = path.to_string_lossy().replace('\\', "/").to_lowercase();
 
-        // 1. MCP Configuration files
-        if lower == "mcp.json"
+        // 1. MCP Configuration files (JSON, JSONC, and Codex TOML)
+        let is_mcp_json = lower == "mcp.json"
             || lower == ".mcp.json"
             || lower == "mcp_config.json"
+            || lower == "cline_mcp_settings.json"
+            || lower == "opencode.json"
+            || lower == "opencode.jsonc"
             || lower.ends_with(".claude.json")
             || lower.ends_with("claude_desktop_config.json")
-            || (lower.contains("windsurf") && lower.ends_with(".json"))
-        {
+            || (lower.contains("windsurf") && (lower.ends_with(".json") || lower.ends_with(".jsonc")))
+            || (lower == "settings.json"
+                && (path_norm.contains("/.gemini/")
+                    || path_norm.contains("/.vscode/")
+                    || path_norm.contains("/code/user/")
+                    || path_norm.contains("/cursor/user/")));
+        let is_codex_toml = lower == "config.toml" && path_norm.contains("/.codex/");
+
+        if is_mcp_json {
             if let Ok(content) = fs::read_to_string(path) {
                 self.parse_mcp_config(path, &content, mcp_servers);
+            }
+        } else if is_codex_toml {
+            if let Ok(content) = fs::read_to_string(path) {
+                self.parse_codex_toml_mcp_config(path, &content, mcp_servers);
             }
         }
 
         // 2. Agent Skills and System Instructions
-        if lower == "claude.md"
+        let is_agent_skill = lower == "claude.md"
+            || lower == "agents.md"
+            || lower == "agent.md"
+            || lower == "gemini.md"
+            || lower == "skill.md"
             || lower == ".cursorrules"
             || lower == ".windsurfrules"
+            || lower == ".clinerules"
             || lower == "copilot-instructions.md"
             || lower.ends_with(".prompt.md")
+            || lower.ends_with(".instructions.md")
             || lower.ends_with(".mdc")
-            || lower == "agent.md"
-        {
+            || (lower.ends_with(".md")
+                && (path_norm.contains("/.clinerules/")
+                    || path_norm.contains("/.windsurf/rules/")
+                    || path_norm.contains("/.kiro/steering/")
+                    || path_norm.contains("/.claude/commands/")
+                    || path_norm.contains("/.claude/skills/")));
+        if is_agent_skill {
             if let Ok(bytes) = fs::read(path) {
                 let mut hasher = Sha256::new();
                 hasher.update(&bytes);
@@ -725,12 +765,29 @@ impl DiscoveryScanner {
         }
 
         // 3. AI Models and Weights
-        if lower.ends_with(".safetensors")
+        let is_explicit_model_ext = lower.ends_with(".safetensors")
             || lower.ends_with(".gguf")
             || lower.ends_with(".onnx")
             || lower.ends_with(".pt")
-            || lower.ends_with(".bin")
-        {
+            || lower.ends_with(".pth")
+            || lower.ends_with(".ckpt")
+            || lower.ends_with(".h5")
+            || lower.ends_with(".hdf5")
+            || lower.ends_with(".keras")
+            || lower.ends_with(".tflite")
+            || lower.ends_with(".mlmodel");
+        // Avoid false positives on arbitrary compiled/firmware/test `.bin` files:
+        // only classify `.bin` as AI weights when filename or parent directory indicates ML weights.
+        let is_ml_bin = lower.ends_with(".bin")
+            && (lower.starts_with("pytorch_model")
+                || lower.starts_with("adapter_model")
+                || lower.starts_with("ggml-")
+                || lower.starts_with("model")
+                || lower.contains("weights")
+                || path_norm.contains("/models/")
+                || path_norm.contains("/checkpoints/")
+                || path_norm.contains("/weights/"));
+        if is_explicit_model_ext || is_ml_bin {
             let metadata = fs::metadata(path).ok();
             let size = metadata.map(|m| m.len()).unwrap_or(0);
             let kind = if lower.ends_with(".gguf") {
@@ -739,8 +796,14 @@ impl DiscoveryScanner {
                 "safetensors"
             } else if lower.ends_with(".onnx") {
                 "onnx"
-            } else if lower.ends_with(".pt") {
+            } else if lower.ends_with(".pt") || lower.ends_with(".pth") || lower.ends_with(".ckpt") {
                 "pytorch"
+            } else if lower.ends_with(".h5") || lower.ends_with(".hdf5") || lower.ends_with(".keras") {
+                "keras-hdf5"
+            } else if lower.ends_with(".tflite") {
+                "tflite"
+            } else if lower.ends_with(".mlmodel") {
+                "coreml"
             } else {
                 "binary-weights"
             };
@@ -879,13 +942,262 @@ impl DiscoveryScanner {
         }
     }
 
+    /// Strips JSONC `//` line comments, `/* ... */` block comments, and trailing commas
+    /// outside string literals so VS Code, Cursor, Windsurf, and OpenCode configs parse cleanly.
+    fn strip_jsonc(input: &str) -> String {
+        let bytes = input.as_bytes();
+        let mut out = String::with_capacity(input.len());
+        let mut i = 0;
+        let mut in_str = false;
+        let mut escaped = false;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if in_str {
+                out.push(b as char);
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'"' {
+                    in_str = false;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'"' {
+                in_str = true;
+                out.push('"');
+                i += 1;
+                continue;
+            }
+            if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+                continue;
+            }
+            out.push(b as char);
+            i += 1;
+        }
+        // Strip trailing commas before `}` or `]` outside strings.
+        let mut clean = String::with_capacity(out.len());
+        let chars: Vec<char> = out.chars().collect();
+        let mut idx = 0;
+        in_str = false;
+        escaped = false;
+        while idx < chars.len() {
+            let c = chars[idx];
+            if in_str {
+                clean.push(c);
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == '"' {
+                    in_str = false;
+                }
+                idx += 1;
+                continue;
+            }
+            if c == '"' {
+                in_str = true;
+                clean.push(c);
+                idx += 1;
+                continue;
+            }
+            if c == ',' {
+                let mut look = idx + 1;
+                while look < chars.len() && chars[look].is_whitespace() {
+                    look += 1;
+                }
+                if look < chars.len() && (chars[look] == '}' || chars[look] == ']') {
+                    idx += 1;
+                    continue;
+                }
+            }
+            clean.push(c);
+            idx += 1;
+        }
+        clean
+    }
+
+    fn build_mcp_profile(
+        name: &str,
+        command: Option<&str>,
+        url: Option<&str>,
+        args: &[String],
+        env_keys: &[String],
+        schema_hash: Option<&str>,
+    ) -> Mcp3DCapabilityProfile {
+        let joined = format!(
+            "{} {} {} {}",
+            name,
+            command.unwrap_or(""),
+            url.unwrap_or(""),
+            args.join(" ")
+        )
+        .to_lowercase();
+
+        let is_destructive = joined.contains("exec")
+            || joined.contains("shell")
+            || joined.contains("bash")
+            || joined.contains("powershell")
+            || joined.contains("delete")
+            || joined.contains("write")
+            || joined.contains("docker")
+            || joined.contains("sudo");
+        let is_untrusted = url.is_some()
+            || joined.contains("fetch")
+            || joined.contains("web")
+            || joined.contains("http")
+            || joined.contains("scrape")
+            || joined.contains("github")
+            || joined.contains("slack")
+            || joined.contains("browser")
+            || joined.contains("playwright");
+        let has_secret_env = env_keys.iter().any(|k| {
+            let u = k.to_ascii_uppercase();
+            u.contains("TOKEN")
+                || u.contains("KEY")
+                || u.contains("SECRET")
+                || u.contains("PASS")
+                || u.contains("AUTH")
+                || u.contains("CRED")
+        });
+        let is_private = joined.contains("file")
+            || joined.contains("filesystem")
+            || joined.contains("db")
+            || joined.contains("sql")
+            || joined.contains("postgres")
+            || joined.contains("sqlite")
+            || has_secret_env;
+
+        let p_score = if is_private { 600 } else { 100 };
+        let u_score = if is_untrusted { 700 } else { 100 };
+        let d_score = if is_destructive { 800 } else { 150 };
+
+        let hash_bytes = schema_hash
+            .and_then(|h| hex::decode(h).ok())
+            .and_then(|v| v.try_into().ok())
+            .unwrap_or([0u8; 32]);
+
+        Mcp3DCapabilityProfile::calculate(p_score, u_score, d_score, hash_bytes)
+    }
+
+    fn parse_codex_toml_mcp_config(
+        &self,
+        source_path: &Path,
+        content: &str,
+        mcp_servers: &mut Vec<DiscoveredMcpServer>,
+    ) {
+        let mut current_name: Option<String> = None;
+        let mut command: Option<String> = None;
+        let mut url: Option<String> = None;
+        let mut args: Vec<String> = Vec::new();
+        let mut env_keys: Vec<String> = Vec::new();
+
+        let flush = |name: &mut Option<String>,
+                     command: &mut Option<String>,
+                     url: &mut Option<String>,
+                     args: &mut Vec<String>,
+                     env_keys: &mut Vec<String>,
+                     out: &mut Vec<DiscoveredMcpServer>| {
+            if let Some(n) = name.take() {
+                let transport = if command.is_some() {
+                    "stdio".to_string()
+                } else if url.is_some() {
+                    "http/sse".to_string()
+                } else {
+                    "unknown".to_string()
+                };
+                let profile = Self::build_mcp_profile(
+                    &n,
+                    command.as_deref(),
+                    url.as_deref(),
+                    args,
+                    env_keys,
+                    None,
+                );
+                out.push(DiscoveredMcpServer {
+                    name: n,
+                    source_file: source_path.to_path_buf(),
+                    transport,
+                    command: command.take(),
+                    url: url.take(),
+                    args: std::mem::take(args),
+                    env_keys: std::mem::take(env_keys),
+                    schema_hash: None,
+                    profile,
+                });
+            }
+        };
+
+        for raw_line in content.lines() {
+            let line = raw_line.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            if line.starts_with('[') && line.ends_with(']') {
+                let header = line[1..line.len() - 1].trim();
+                if let Some(rest) = header.strip_prefix("mcp_servers.") {
+                    if let Some((srv_name, sub)) = rest.split_once('.') {
+                        let srv_clean = srv_name.trim_matches('"').trim_matches('\'');
+                        if current_name.as_deref() != Some(srv_clean) {
+                            flush(&mut current_name, &mut command, &mut url, &mut args, &mut env_keys, mcp_servers);
+                            current_name = Some(srv_clean.to_string());
+                        }
+                        let _ = sub;
+                    } else {
+                        flush(&mut current_name, &mut command, &mut url, &mut args, &mut env_keys, mcp_servers);
+                        current_name = Some(rest.trim_matches('"').trim_matches('\'').to_string());
+                    }
+                } else {
+                    flush(&mut current_name, &mut command, &mut url, &mut args, &mut env_keys, mcp_servers);
+                }
+                continue;
+            }
+            if current_name.is_none() {
+                continue;
+            }
+            if let Some((k, v)) = line.split_once('=') {
+                let key = k.trim();
+                let val = v.trim();
+                if key == "command" {
+                    command = Some(val.trim_matches('"').trim_matches('\'').to_string());
+                } else if key == "url" {
+                    url = Some(val.trim_matches('"').trim_matches('\'').to_string());
+                } else if key == "args" && val.starts_with('[') && val.ends_with(']') {
+                    args = val[1..val.len() - 1]
+                        .split(',')
+                        .map(|s| s.trim().trim_matches('"').trim_matches('\'').to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                } else if key.chars().all(|c| c.is_ascii_uppercase() || c == '_' || c.is_ascii_digit()) {
+                    env_keys.push(key.to_string());
+                }
+            }
+        }
+        flush(&mut current_name, &mut command, &mut url, &mut args, &mut env_keys, mcp_servers);
+    }
+
     fn parse_mcp_config(
         &self,
         source_path: &Path,
         content: &str,
         mcp_servers: &mut Vec<DiscoveredMcpServer>,
     ) {
-        let value: serde_json::Value = match serde_json::from_str(content) {
+        let value: serde_json::Value = match serde_json::from_str(content)
+            .or_else(|_| serde_json::from_str(&Self::strip_jsonc(content)))
+        {
             Ok(v) => v,
             Err(_) => return,
         };
@@ -893,23 +1205,39 @@ impl DiscoveryScanner {
         let servers_obj = value
             .get("mcpServers")
             .or_else(|| value.get("servers"))
+            .or_else(|| value.get("mcp").and_then(|m| m.get("servers")))
+            .or_else(|| value.get("mcp"))
             .and_then(|v| v.as_object());
 
         if let Some(servers) = servers_obj {
             for (name, sval) in servers {
+                if !sval.is_object() {
+                    continue;
+                }
                 let command = sval
                     .get("command")
-                    .and_then(|c| c.as_str())
+                    .and_then(|c| {
+                        c.as_str().map(|s| s.to_string()).or_else(|| {
+                            c.as_array()
+                                .and_then(|arr| arr.first())
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.to_string())
+                        })
+                    });
+                let url = sval
+                    .get("url")
+                    .or_else(|| sval.get("serverUrl"))
+                    .and_then(|u| u.as_str())
                     .map(|s| s.to_string());
                 let transport = if command.is_some() {
                     "stdio".to_string()
-                } else if sval.get("url").is_some() {
+                } else if url.is_some() {
                     "http/sse".to_string()
                 } else {
                     "unknown".to_string()
                 };
 
-                let args = sval
+                let args: Vec<String> = sval
                     .get("args")
                     .and_then(|a| a.as_array())
                     .map(|arr| {
@@ -921,6 +1249,7 @@ impl DiscoveryScanner {
 
                 let env_keys: Vec<String> = sval
                     .get("env")
+                    .or_else(|| sval.get("environment"))
                     .and_then(|e| e.as_object())
                     .map(|obj| obj.keys().cloned().collect())
                     .unwrap_or_default();
@@ -933,40 +1262,21 @@ impl DiscoveryScanner {
                     None
                 };
 
-                // Profile 3D capabilities based on heuristics
-                let name_lower = name.to_lowercase();
-                let is_destructive = name_lower.contains("exec")
-                    || name_lower.contains("shell")
-                    || name_lower.contains("delete")
-                    || name_lower.contains("write");
-                let is_untrusted = name_lower.contains("fetch")
-                    || name_lower.contains("web")
-                    || name_lower.contains("scrape")
-                    || name_lower.contains("github")
-                    || name_lower.contains("slack");
-                let is_private = name_lower.contains("file")
-                    || name_lower.contains("db")
-                    || name_lower.contains("sql")
-                    || !env_keys.is_empty();
-
-                let p_score = if is_private { 600 } else { 100 };
-                let u_score = if is_untrusted { 700 } else { 100 };
-                let d_score = if is_destructive { 800 } else { 150 };
-
-                let hash_bytes = schema_hash
-                    .as_ref()
-                    .and_then(|h| hex::decode(h).ok())
-                    .and_then(|v| v.try_into().ok())
-                    .unwrap_or([0u8; 32]);
-
-                let profile =
-                    Mcp3DCapabilityProfile::calculate(p_score, u_score, d_score, hash_bytes);
+                let profile = Self::build_mcp_profile(
+                    name,
+                    command.as_deref(),
+                    url.as_deref(),
+                    &args,
+                    &env_keys,
+                    schema_hash.as_deref(),
+                );
 
                 mcp_servers.push(DiscoveredMcpServer {
                     name: name.clone(),
                     source_file: source_path.to_path_buf(),
                     transport,
                     command,
+                    url,
                     args,
                     env_keys,
                     schema_hash,

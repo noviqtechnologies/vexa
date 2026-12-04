@@ -165,6 +165,18 @@ impl Remediator {
                                 "{}Upgrade direct dependency \"{}\" from {} to {} in pom.xml (or gradle.lockfile).",
                                 bump_warning, sample.package, current_version, target
                             ),
+                            "NuGet" => format!(
+                                "{}Upgrade direct dependency \"{}\" from {} to {} via 'dotnet add package {} --version {}'.",
+                                bump_warning, sample.package, current_version, target, sample.package, target
+                            ),
+                            "RubyGems" => format!(
+                                "{}Upgrade direct dependency \"{}\" from {} to {} in Gemfile and run 'bundle update {}'.",
+                                bump_warning, sample.package, current_version, target, sample.package
+                            ),
+                            "Packagist" => format!(
+                                "{}Upgrade direct dependency \"{}\" from {} to {} via 'composer require {}:^{}'.",
+                                bump_warning, sample.package, current_version, target, sample.package, target
+                            ),
                             _ => match pkg_manager {
                                 Some("yarn") => format!(
                                     "{}Upgrade direct dependency \"{}\" from {} to {} via 'yarn up {}@{}'.",
@@ -223,6 +235,18 @@ impl Remediator {
                                 "{}Transitive vulnerability introduced by {}. Override or exclude \"{}\" and pin version {} in pom.xml <dependencyManagement>.",
                                 trans_bump_warning, introducer_list, sample.package, target
                             ),
+                            "NuGet" => format!(
+                                "{}Transitive vulnerability introduced by {}. Pin direct package reference via 'dotnet add package {} --version {}'.",
+                                trans_bump_warning, introducer_list, sample.package, target
+                            ),
+                            "RubyGems" => format!(
+                                "{}Transitive vulnerability introduced by {}. Run 'bundle update --conservative {}' or pin '>= {}' in Gemfile.",
+                                trans_bump_warning, introducer_list, sample.package, target
+                            ),
+                            "Packagist" => format!(
+                                "{}Transitive vulnerability introduced by {}. Run 'composer update {}' or constrain '>={}' in composer.json.",
+                                trans_bump_warning, introducer_list, sample.package, target
+                            ),
                             _ => match pkg_manager {
                                 Some("yarn") => format!(
                                     "{}Transitive vulnerability introduced by {}. Run 'yarn up -R {}@{}' or configure \"resolutions\": {{\"{}\": \"{}\"}} in package.json.",
@@ -277,7 +301,18 @@ impl Remediator {
             });
         }
 
-        remediations.sort_by(|a, b| a.package.cmp(&b.package));
+        remediations.sort_by(|a, b| {
+            let sev_a = a.highest_severity.map(|s| s.weight()).unwrap_or(0);
+            let sev_b = b.highest_severity.map(|s| s.weight()).unwrap_or(0);
+            sev_b
+                .cmp(&sev_a)
+                .then_with(|| {
+                    b.resolved_vulnerability_count
+                        .cmp(&a.resolved_vulnerability_count)
+                })
+                .then_with(|| a.is_transitive.cmp(&b.is_transitive))
+                .then_with(|| a.package.cmp(&b.package))
+        });
         remediations
     }
 }

@@ -55,6 +55,59 @@ fn decode_base64_to_hex(input: &str) -> Option<String> {
     Some(hex::encode(decoded))
 }
 
+fn is_known_spdx_id(token: &str) -> bool {
+    matches!(
+        token,
+        "MIT"
+            | "Apache-2.0"
+            | "ISC"
+            | "BSD-2-Clause"
+            | "BSD-3-Clause"
+            | "BSD-4-Clause"
+            | "0BSD"
+            | "CC0-1.0"
+            | "CC-BY-3.0"
+            | "CC-BY-4.0"
+            | "CC-BY-SA-4.0"
+            | "Unlicense"
+            | "WTFPL"
+            | "Zlib"
+            | "BlueOak-1.0.0"
+            | "Python-2.0"
+            | "Artistic-2.0"
+            | "BSL-1.0"
+            | "UPL-1.0"
+            | "MPL-2.0"
+            | "LGPL-2.1-only"
+            | "LGPL-2.1-or-later"
+            | "LGPL-3.0-only"
+            | "LGPL-3.0-or-later"
+            | "EPL-1.0"
+            | "EPL-2.0"
+            | "CDDL-1.0"
+            | "CPL-1.0"
+            | "GPL-2.0-only"
+            | "GPL-2.0-or-later"
+            | "GPL-3.0-only"
+            | "GPL-3.0-or-later"
+            | "AGPL-3.0-only"
+            | "AGPL-3.0-or-later"
+            | "SSPL-1.0"
+            | "BUSL-1.1"
+            | "Elastic-2.0"
+    )
+}
+
+fn detect_cvss_method(vector: Option<&str>) -> &'static str {
+    match vector.map(str::trim) {
+        Some(v) if v.starts_with("CVSS:4.") => "CVSSv4",
+        Some(v) if v.starts_with("CVSS:3.1/") => "CVSSv31",
+        Some(v) if v.starts_with("CVSS:3.0/") => "CVSSv3",
+        Some(v) if v.starts_with("AV:") || v.starts_with("(AV:") => "CVSSv2",
+        _ => "other",
+    }
+}
+
 /// Generates a standard CycloneDX v1.6 JSON Software & AI Bill of Materials (SBOM + AI-BOM)
 pub fn format_cyclonedx_sbom(
     dep_graph: &DepGraph,
@@ -74,11 +127,16 @@ pub fn format_cyclonedx_sbom(
         HashMap::new()
     };
 
-    // Deterministic serial number from root_node_id and timestamp
+    // Deterministic RFC 4122 UUID v5 serialNumber from root_node_id and timestamp
     let mut hasher = Sha256::new();
     hasher.update(dep_graph.root_node_id.as_bytes());
     hasher.update(timestamp.as_bytes());
-    let hash_hex = hex::encode(hasher.finalize());
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&hasher.finalize()[..16]);
+    // Set RFC 4122 version 5 (0101) and variant 1 (10xx) bits
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hash_hex = hex::encode(bytes);
     let serial_number = format!(
         "urn:uuid:{}-{}-{}-{}-{}",
         &hash_hex[0..8],
@@ -127,22 +185,26 @@ pub fn format_cyclonedx_sbom(
                             "expression": sanitized
                         }
                     ]);
-                } else if l.to_uppercase() == "UNKNOWN" {
-                    comp_obj["licenses"] = json!([
-                        {
-                            "license": {
-                                "name": "UNKNOWN"
-                            }
-                        }
-                    ]);
                 } else {
-                    comp_obj["licenses"] = json!([
-                        {
-                            "license": {
-                                "id": l
+                    let canonical =
+                        crate::licenses::license_scanner::LicenseScanner::canonicalize_spdx_id(l);
+                    if is_known_spdx_id(&canonical) {
+                        comp_obj["licenses"] = json!([
+                            {
+                                "license": {
+                                    "id": canonical
+                                }
                             }
-                        }
-                    ]);
+                        ]);
+                    } else {
+                        comp_obj["licenses"] = json!([
+                            {
+                                "license": {
+                                    "name": l
+                                }
+                            }
+                        ]);
+                    }
                 }
             }
 
@@ -202,11 +264,19 @@ pub fn format_cyclonedx_sbom(
     let mut vulnerabilities = Vec::new();
     if let Some(sr) = scan_result {
         for v in &sr.vulnerabilities {
+            let advisory_source = if v.id.starts_with("GHSA-") {
+                "GitHub Advisory Database"
+            } else if v.id.starts_with("CVE-") {
+                "NVD"
+            } else {
+                "OSV"
+            };
+            let cvss_method = detect_cvss_method(v.severity.vector.as_deref());
             let mut rating = json!({
-                "source": { "name": "NVD" },
+                "source": { "name": advisory_source },
                 "score": v.severity.score,
                 "severity": v.severity.level.as_str().to_lowercase(),
-                "method": "CVSSv3"
+                "method": cvss_method
             });
             if let Some(vec) = &v.severity.vector {
                 rating["vector"] = json!(vec);
@@ -269,9 +339,13 @@ pub fn format_cyclonedx_sbom(
                     && reach.reason_code == Some(ReasonCode::AnalysisCompleteNoUsage);
 
                 let analysis = match reach.status {
-                    ReachabilityStatus::Reachable => json!({
+                    ReachabilityStatus::Reachable if v.is_kev => json!({
                         "state": "exploitable",
-                        "detail": "Direct call site detected to vulnerable symbol in analyzed source."
+                        "detail": "Direct call site detected to vulnerable symbol and advisory is listed in KEV."
+                    }),
+                    ReachabilityStatus::Reachable => json!({
+                        "state": "affected",
+                        "detail": "Direct call site detected to vulnerable symbol in analyzed source (reachable; exploitability requires runtime context)."
                     }),
                     ReachabilityStatus::Unreachable if is_positive_proof_unreachable => json!({
                         "state": "not_affected",

@@ -119,10 +119,14 @@ pub fn manifest_support_tier(manifest_type: &ManifestType) -> &'static str {
             "tier1_ga"
         }
         ManifestType::YarnLock
+        | ManifestType::BunLock
         | ManifestType::PythonRequirements
         | ManifestType::RustCargoLock
         | ManifestType::GoModSum
-        | ManifestType::JavaMavenPom => "tier2_preview",
+        | ManifestType::JavaMavenPom
+        | ManifestType::NugetLock
+        | ManifestType::RubyGemfileLock
+        | ManifestType::PhpComposerLock => "tier2_preview",
     }
 }
 

@@ -40,5 +40,17 @@ pub fn apply_fixes(
         ManifestType::JavaMavenPom => Err(
             "Automated in-place patching for pom.xml is not yet supported. Update <version> tags in pom.xml with the recommended versions.".to_string(),
         ),
+        ManifestType::BunLock => {
+            LockfilePatcher::apply_fixes(project_dir, remediations, dry_run)
+        }
+        ManifestType::NugetLock => Err(
+            "Automated in-place patching for NuGet packages.lock.json is not yet supported. Run 'dotnet add package <pkg> --version <ver>'.".to_string(),
+        ),
+        ManifestType::RubyGemfileLock => Err(
+            "Automated in-place patching for Ruby Gemfile.lock is not yet supported. Update Gemfile and run 'bundle update'.".to_string(),
+        ),
+        ManifestType::PhpComposerLock => Err(
+            "Automated in-place patching for PHP composer.lock is not yet supported. Run 'composer require <pkg>:<ver>'.".to_string(),
+        ),
     }
 }

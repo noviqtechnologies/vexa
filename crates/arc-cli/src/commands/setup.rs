@@ -21,14 +21,70 @@ fn is_headless_session() -> bool {
     }
 }
 
+/// Validates that a browser verification URL uses an allowed scheme (`https://`, or
+/// loopback `http://` for local development) and contains no control characters or
+/// OS shell metacharacters.
+pub(crate) fn validate_browser_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 {
+        return Err("Verification URL is empty or exceeds maximum length".to_string());
+    }
+    if trimmed.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                '&' | '|' | ';' | '`' | '$' | '(' | ')' | '<' | '>' | '"' | '\'' | '\\' | '^' | '%' | '\n' | '\r'
+            )
+    }) {
+        // Allow percent-encoded sequences only via parsed URL below; reject raw shell metachars
+        // except `%` when it is part of valid URL percent-encoding.
+        let has_unsafe = trimmed.chars().any(|c| {
+            c.is_control()
+                || matches!(
+                    c,
+                    '&' | '|' | ';' | '`' | '$' | '(' | ')' | '<' | '>' | '"' | '\'' | '\\' | '^' | '\n' | '\r'
+                )
+        });
+        if has_unsafe {
+            return Err("Verification URL contains disallowed control or shell metacharacters".to_string());
+        }
+    }
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|e| format!("Invalid verification URL: {e}"))?;
+    match parsed.scheme() {
+        "https" => {}
+        "http" => {
+            let is_loopback = matches!(
+                parsed.host_str(),
+                Some("localhost") | Some("127.0.0.1") | Some("::1")
+            );
+            if !is_loopback {
+                return Err("Refusing to open non-HTTPS verification URL on non-loopback host".to_string());
+            }
+        }
+        other => {
+            return Err(format!("Refusing to open verification URL with unsupported scheme '{other}'"));
+        }
+    }
+    if parsed.host_str().is_none() {
+        return Err("Verification URL is missing a host".to_string());
+    }
+    Ok(parsed.to_string())
+}
+
 fn try_open_browser(url: &str) -> bool {
     if is_headless_session() {
         return false;
     }
+    let Ok(safe_url) = validate_browser_url(url) else {
+        return false;
+    };
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
+        // Invoke rundll32 directly with url.dll,FileProtocolHandler instead of `cmd /C start`
+        // so Windows shell metacharacter expansion is completely bypassed.
+        std::process::Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", &safe_url])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -38,7 +94,7 @@ fn try_open_browser(url: &str) -> bool {
     #[cfg(target_os = "macos")]
     {
         std::process::Command::new("open")
-            .arg(url)
+            .arg(&safe_url)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -48,7 +104,7 @@ fn try_open_browser(url: &str) -> bool {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         std::process::Command::new("xdg-open")
-            .arg(url)
+            .arg(&safe_url)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

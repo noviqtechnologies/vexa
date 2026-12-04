@@ -447,7 +447,7 @@ pub fn fetch_live_registry_metadata_with_age(
             Ecosystem::Npm => "npm",
             Ecosystem::Pypi => "pypi",
             Ecosystem::Cargo => "cargo",
-            Ecosystem::Go => return None,
+            Ecosystem::Go => "go",
         };
         return read_cached_metadata_with_age(&cache_dir(), eco_str, name)
             .map(|(m, age)| (m, RegistryMetadataSource::Cache, Some(age)));

@@ -17,23 +17,60 @@ fn parse_ecosystem(s: &str) -> Ecosystem {
     }
 }
 
+const MAX_JSONRPC_LINE_BYTES: usize = 4 * 1024 * 1024; // 4 MiB hard cap
+
+/// Resolves an optional requested path strictly inside `default_root` (preventing
+/// `..` traversal and symlink escapes outside the workspace root).
+pub(crate) fn resolve_confined_path(
+    default_root: &Path,
+    requested: Option<&str>,
+) -> Result<PathBuf, String> {
+    let canonical_root = std::fs::canonicalize(default_root).map_err(|e| {
+        format!(
+            "Failed to resolve workspace root {}: {e}",
+            default_root.display()
+        )
+    })?;
+    let candidate = match requested.map(str::trim).filter(|s| !s.is_empty()) {
+        None => return Ok(canonical_root),
+        Some(raw) => {
+            let p = PathBuf::from(raw);
+            if p.is_absolute() {
+                p
+            } else {
+                canonical_root.join(p)
+            }
+        }
+    };
+    let canonical_target = std::fs::canonicalize(&candidate)
+        .map_err(|e| format!("Path does not exist or cannot be resolved ({}): {e}", candidate.display()))?;
+    if !canonical_target.starts_with(&canonical_root) {
+        return Err(format!(
+            "Access denied: path '{}' escapes workspace root '{}'",
+            canonical_target.display(),
+            canonical_root.display()
+        ));
+    }
+    Ok(canonical_target)
+}
+
 fn tool_definitions() -> Value {
     json!({
         "tools": [
             {
-                "name": "scan_secrets",
-                "description": "Scan a file, directory, or raw text snippet for leaked credentials and production secrets.",
+                "name": "arc_scan_secrets",
+                "description": "Scan a workspace file, directory, or raw text snippet for leaked credentials and production secrets.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string", "description": "File or directory path to scan" },
+                        "path": { "type": "string", "description": "File or directory path inside the workspace root to scan" },
                         "content": { "type": "string", "description": "Raw text content to scan if path is omitted" }
                     }
                 }
             },
             {
-                "name": "check_package",
-                "description": "Check a package name (or name@version) for slopsquatting heuristics and known OSV advisories.",
+                "name": "arc_check_package",
+                "description": "Check a package name (or name@version) for slopsquatting heuristics and known OSV/KEV/EPSS advisories.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -44,23 +81,23 @@ fn tool_definitions() -> Value {
                 }
             },
             {
-                "name": "sca_audit",
-                "description": "Scan project lockfiles/manifests for known dependency vulnerabilities.",
+                "name": "arc_sca_audit",
+                "description": "Scan project lockfiles/manifests inside the workspace root for known dependency vulnerabilities.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string", "description": "Project directory (default: '.')" },
+                        "path": { "type": "string", "description": "Project directory inside the workspace root (default: '.')" },
                         "reachable_only": { "type": "boolean", "description": "Only report reachable vulnerabilities" }
                     }
                 }
             },
             {
-                "name": "audit_ai_assets",
-                "description": "Discover MCP servers, agent instruction files (CLAUDE.md, .cursorrules), local models, and exposed .env secrets.",
+                "name": "arc_audit_ai_assets",
+                "description": "Discover MCP servers, agent instruction files (CLAUDE.md, AGENTS.md, .cursorrules), local models, and exposed .env secrets inside the workspace root.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string", "description": "Project directory (default: '.')" }
+                        "path": { "type": "string", "description": "Project directory inside the workspace root (default: '.')" }
                     }
                 }
             }
@@ -104,7 +141,7 @@ fn err_tool_result(msg: impl Into<String>) -> Value {
 
 fn handle_tool_call(name: &str, args: &Value, default_root: &Path) -> Value {
     match name {
-        "scan_secrets" => {
+        "arc_scan_secrets" | "scan_secrets" => {
             let engine = SecretScanEngine::new();
             if let Some(content) = args.get("content").and_then(|v| v.as_str()) {
                 let findings = engine.scan(content.as_bytes());
@@ -113,11 +150,13 @@ fn handle_tool_call(name: &str, args: &Value, default_root: &Path) -> Value {
                     "findings": findings,
                 }));
             }
-            let target = args
-                .get("path")
-                .and_then(|v| v.as_str())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| default_root.to_path_buf());
+            let target = match resolve_confined_path(
+                default_root,
+                args.get("path").and_then(|v| v.as_str()),
+            ) {
+                Ok(p) => p,
+                Err(e) => return err_tool_result(e),
+            };
             if target.is_file() {
                 match std::fs::read(&target) {
                     Ok(bytes) => {
@@ -143,7 +182,7 @@ fn handle_tool_call(name: &str, args: &Value, default_root: &Path) -> Value {
                 err_tool_result(format!("Path does not exist: {}", target.display()))
             }
         }
-        "check_package" => {
+        "arc_check_package" | "check_package" => {
             let Some(pkg) = args.get("package").and_then(|v| v.as_str()) else {
                 return err_tool_result("Missing required argument 'package'");
             };
@@ -213,12 +252,14 @@ fn handle_tool_call(name: &str, args: &Value, default_root: &Path) -> Value {
                 "osv": osv_json,
             }))
         }
-        "sca_audit" => {
-            let target = args
-                .get("path")
-                .and_then(|v| v.as_str())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| default_root.to_path_buf());
+        "arc_sca_audit" | "sca_audit" => {
+            let target = match resolve_confined_path(
+                default_root,
+                args.get("path").and_then(|v| v.as_str()),
+            ) {
+                Ok(p) => p,
+                Err(e) => return err_tool_result(e),
+            };
             let reachable_only = args
                 .get("reachable_only")
                 .and_then(|v| v.as_bool())
@@ -240,12 +281,14 @@ fn handle_tool_call(name: &str, args: &Value, default_root: &Path) -> Value {
                 Err(e) => err_tool_result(format!("SCA audit failed: {e}")),
             }
         }
-        "audit_ai_assets" => {
-            let target = args
-                .get("path")
-                .and_then(|v| v.as_str())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| default_root.to_path_buf());
+        "arc_audit_ai_assets" | "audit_ai_assets" => {
+            let target = match resolve_confined_path(
+                default_root,
+                args.get("path").and_then(|v| v.as_str()),
+            ) {
+                Ok(p) => p,
+                Err(e) => return err_tool_result(e),
+            };
             let scanner = DiscoveryScanner::new();
             match scanner.audit_directory(&target) {
                 Ok(report) => ok_tool_result(serde_json::to_value(report).unwrap_or(Value::Null)),
@@ -323,11 +366,38 @@ pub fn handle_jsonrpc_line(line: &str, default_root: &Path) -> Option<Value> {
 }
 
 pub fn run_mcp_server(path: &Path) -> bool {
-    let stdin = io::stdin().lock();
+    use std::io::Read;
+    let mut stdin = io::stdin().lock();
     let mut stdout = io::stdout().lock();
-    for line in stdin.lines() {
-        let Ok(line) = line else {
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        let mut limited = (&mut stdin).take((MAX_JSONRPC_LINE_BYTES + 1) as u64);
+        let Ok(n) = limited.read_until(b'\n', &mut buf) else {
             break;
+        };
+        if n == 0 {
+            break;
+        }
+        if buf.len() > MAX_JSONRPC_LINE_BYTES {
+            // Drain remainder of oversized line so framing stays synchronized.
+            let mut drain = Vec::new();
+            let _ = stdin.read_until(b'\n', &mut drain);
+            let err_resp = json!({
+                "jsonrpc": "2.0",
+                "id": Value::Null,
+                "error": {
+                    "code": -32600,
+                    "message": format!("JSON-RPC frame exceeds {} byte limit", MAX_JSONRPC_LINE_BYTES)
+                }
+            });
+            if writeln!(stdout, "{err_resp}").is_err() || stdout.flush().is_err() {
+                break;
+            }
+            continue;
+        }
+        let Ok(line) = String::from_utf8(buf.clone()) else {
+            continue;
         };
         if let Some(resp) = handle_jsonrpc_line(&line, path) {
             if writeln!(stdout, "{resp}").is_err() || stdout.flush().is_err() {
@@ -358,6 +428,21 @@ mod tests {
         .unwrap();
         let tools = list["result"]["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 4);
+        assert_eq!(tools[0]["name"], "arc_scan_secrets");
+    }
+
+    #[test]
+    fn mcp_server_blocks_path_traversal_escape() {
+        let root = std::env::temp_dir().join(format!("arc_mcp_jail_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let outside = std::env::temp_dir().join(format!("arc_mcp_outside_{}.txt", uuid::Uuid::new_v4()));
+        std::fs::write(&outside, "secret").unwrap();
+
+        let err = resolve_confined_path(&root, Some(&outside.to_string_lossy())).unwrap_err();
+        assert!(err.contains("escapes workspace root"), "got: {err}");
+
+        let _ = std::fs::remove_file(&outside);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -61,7 +61,7 @@ To ensure clarity across security, DevOps, and AI development teams, the table b
 
 | Term / Acronym | Full Form | Meaning & Purpose in Vexa Arc |
 | :--- | :--- | :--- |
-| **DAG** | **D**irected **A**cyclic **G**raph | A mathematical graph that flows strictly forward in one direction with no circular loops. Arc uses a DAG to trace the chronological cause-and-effect chain of agent actions (e.g., Reading a File $\to$ Ingesting Untrusted Web Context $\to$ Invoking an External API) to detect dangerous action combinations. |
+| **DAG** | **D**irected **A**cyclic **G**raph | A mathematical graph that flows strictly forward in one direction with no circular loops. Arc records observed session actions and explicit `parent_event_id` causal edges (without fabricating artificial links between unrelated events) to trace data-flow lineage and detect dangerous action combinations. |
 | **Taint Tracking** | Dynamic Taint Analysis | A security approach where sensitive data (e.g. `.env` files) or untrusted input (e.g. web pages, public pull request comments) tags the agent's active session with a persistent label ("taint"). Taints accumulate monotonically throughout the session to prevent confidential data from flowing into untrusted sinks. |
 | **Lethal Trifecta** | — | A compound security state where an agent simultaneously has: (1) **Private Data Access** (e.g. `.env`, source code), (2) **Untrusted Context Ingestion** (e.g. prompt injection via web links or issue trackers), and (3) **External Egress / Destructive Capabilities** (e.g. sending outbound messages via Slack or executing arbitrary shell commands). When all three conditions align, prompt injection can lead to direct data exfiltration. |
 | **MCP** | **M**odel **C**ontext **P**rotocol | An open standard created by Anthropic that standardizes how AI agents call external tools, read resources, and interface with developer tools via JSON-RPC. |
@@ -150,9 +150,9 @@ arc setup --token vexa_pat_live_... --api-url https://<your-vexa-api>/v1
 arc ci-report --sca --upload
 ```
 
-### Local Stdio MCP Server (`arc mcp-server`)
+### Local Stdio MCP Server (`vexa mcp` / `arc mcp-server`)
 
-For any MCP-capable agent without a native hook adapter — or alongside native hooks in Claude Code, Cursor, GitHub Copilot, Codex CLI, Gemini CLI, Windsurf, Cline, AWS Kiro, and OpenCode — register `arc mcp-server` as a stdio MCP server in your client config to expose `scan_secrets`, `check_package`, `sca_audit`, and `audit_ai_assets`:
+For any MCP-capable agent without a native hook adapter — or alongside native hooks in Claude Code, Cursor, GitHub Copilot, Codex CLI, Gemini CLI, Windsurf, Cline, AWS Kiro, and OpenCode — register `vexa mcp` (or `arc mcp-server`) as a workspace-confined stdio MCP server (4 MiB JSON-RPC frame cap; rejects path traversal and symlink escapes outside the workspace root) to expose `arc_scan_secrets`, `arc_check_package`, `arc_sca_audit`, and `arc_audit_ai_assets` (legacy unprefixed aliases are also accepted):
 
 ```json
 {
