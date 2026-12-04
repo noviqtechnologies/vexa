@@ -45,7 +45,12 @@ fn get_bin_path(name: &str) -> PathBuf {
             workspace_target.unwrap_or_else(|| manifest_dir.join("target"))
         });
 
-    let mut path = target_dir.join("debug").join(name);
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    let mut path = target_dir.join(profile).join(name);
     if cfg!(windows) {
         path.set_extension("exe");
     }
@@ -67,8 +72,12 @@ fn ensure_binaries_built() {
         {
             return;
         }
+        let mut args = vec!["build", "--bins", "-p", "vexa-sca", "-p", "vexa-cli"];
+        if !cfg!(debug_assertions) {
+            args.push("--release");
+        }
         let status = Command::new("cargo")
-            .args(["build", "--bins", "-p", "vexa-sca"])
+            .args(&args)
             .current_dir(env!("CARGO_MANIFEST_DIR"))
             .status()
             .expect("cargo build --bins failed to execute");
