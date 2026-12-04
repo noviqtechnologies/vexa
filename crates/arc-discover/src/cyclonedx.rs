@@ -460,10 +460,18 @@ mod tests {
         let mut refs = HashSet::new();
         assert!(refs.insert(bom.metadata.component.bom_ref.clone()));
         for c in &bom.components {
-            assert!(refs.insert(c.bom_ref.clone()), "Duplicate bom-ref: {}", c.bom_ref);
+            assert!(
+                refs.insert(c.bom_ref.clone()),
+                "Duplicate bom-ref: {}",
+                c.bom_ref
+            );
         }
         for s in &bom.services {
-            assert!(refs.insert(s.bom_ref.clone()), "Duplicate bom-ref: {}", s.bom_ref);
+            assert!(
+                refs.insert(s.bom_ref.clone()),
+                "Duplicate bom-ref: {}",
+                s.bom_ref
+            );
             for ep in &s.endpoints {
                 assert!(is_valid_iri_reference(ep), "Invalid IRI endpoint: {ep}");
             }

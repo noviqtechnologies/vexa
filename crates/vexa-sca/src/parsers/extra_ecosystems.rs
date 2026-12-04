@@ -257,7 +257,11 @@ impl PhpComposerLockParser {
         Self::parse_str(&content, &root_name, include_dev)
     }
 
-    pub fn parse_str(content: &str, root_name: &str, include_dev: bool) -> Result<DepGraph, String> {
+    pub fn parse_str(
+        content: &str,
+        root_name: &str,
+        include_dev: bool,
+    ) -> Result<DepGraph, String> {
         let val: Value = serde_json::from_str(content)
             .map_err(|e| format!("Invalid JSON in composer.lock: {}", e))?;
         check_json_depth(&val, 0)?;
@@ -309,11 +313,8 @@ impl PhpComposerLockParser {
                     name_to_node.insert(name.to_string(), node_id.clone());
 
                     if let Some(req) = item.get("require").and_then(|r| r.as_object()) {
-                        let children: Vec<String> = req
-                            .keys()
-                            .filter(|k| k.contains('/'))
-                            .cloned()
-                            .collect();
+                        let children: Vec<String> =
+                            req.keys().filter(|k| k.contains('/')).cloned().collect();
                         for c in &children {
                             required_by_others.insert(c.clone());
                         }
@@ -400,7 +401,11 @@ impl BunLockParser {
         Self::parse_str(&content, &root_name, include_dev)
     }
 
-    pub fn parse_str(content: &str, root_name: &str, include_dev: bool) -> Result<DepGraph, String> {
+    pub fn parse_str(
+        content: &str,
+        root_name: &str,
+        include_dev: bool,
+    ) -> Result<DepGraph, String> {
         let cleaned = strip_trailing_commas_jsonc(content);
         let val: Value = serde_json::from_str(&cleaned)
             .map_err(|e| format!("Invalid JSONC in bun.lock: {}", e))?;
@@ -464,10 +469,7 @@ impl BunLockParser {
                 continue;
             }
             let scope = if is_dev_only { "dev" } else { "prod" };
-            let integrity = arr
-                .get(3)
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
+            let integrity = arr.get(3).and_then(|v| v.as_str()).map(|s| s.to_string());
 
             let pkg_info = PkgInfo::new(name, version, "npm");
             let node_id = format!("npm:{}@{}", name, version);
@@ -537,7 +539,9 @@ mod tests {
         assert!(graph
             .get_all_pkgs()
             .iter()
-            .any(|p| p.name == "Newtonsoft.Json" && p.version == "13.0.3" && p.ecosystem == "NuGet"));
+            .any(|p| p.name == "Newtonsoft.Json"
+                && p.version == "13.0.3"
+                && p.ecosystem == "NuGet"));
         assert!(graph
             .get_all_pkgs()
             .iter()
@@ -572,7 +576,9 @@ mod tests {
         assert!(graph
             .get_all_pkgs()
             .iter()
-            .any(|p| p.name == "symfony/http-foundation" && p.version == "6.4.0" && p.ecosystem == "Packagist"));
+            .any(|p| p.name == "symfony/http-foundation"
+                && p.version == "6.4.0"
+                && p.ecosystem == "Packagist"));
         assert!(graph
             .get_all_pkgs()
             .iter()

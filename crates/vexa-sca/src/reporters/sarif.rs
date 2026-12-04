@@ -53,7 +53,10 @@ pub fn format_sarif_report(
             };
 
             let help_text = if !vuln.fixed_in.is_empty() {
-                format!("Upgrade affected package to a patched release (e.g. {}).", vuln.fixed_in.join(", "))
+                format!(
+                    "Upgrade affected package to a patched release (e.g. {}).",
+                    vuln.fixed_in.join(", ")
+                )
             } else {
                 "No fixed version currently published; monitor upstream advisory or apply compensating controls.".to_string()
             };
@@ -309,7 +312,11 @@ pub fn format_sarif_report(
             idx
         };
 
-        let loc_uri = cf.file_path.replace('\\', "/").trim_start_matches("./").to_string();
+        let loc_uri = cf
+            .file_path
+            .replace('\\', "/")
+            .trim_start_matches("./")
+            .to_string();
         let line_no = cf.line.max(1);
         let msg = if let Some(rem) = &cf.remediation {
             format!("{}. {}", cf.title, rem)
@@ -434,8 +441,9 @@ mod tests {
                 snippet: None,
             },
         );
-        scan_result.code_findings.push(
-            crate::scanner::sast::CodeFinding {
+        scan_result
+            .code_findings
+            .push(crate::scanner::sast::CodeFinding {
                 rule_id: "VEXA-SAST-001".to_string(),
                 category: "SAST".to_string(),
                 severity: "HIGH".to_string(),
@@ -445,8 +453,7 @@ mod tests {
                 line: 42,
                 matched_sink: Some("exec(cmd)".to_string()),
                 remediation: Some("Use execFile".to_string()),
-            },
-        );
+            });
         let sarif_str = format_sarif_report(
             &scan_result,
             &[],

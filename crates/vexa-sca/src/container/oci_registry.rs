@@ -62,7 +62,9 @@ impl OciImageRef {
             return false;
         }
         // Must contain a tag `:`, digest `@sha256:`, or registry domain with `/`
-        s.contains(':') || s.contains("@sha256:") || (s.contains('/') && s.split('/').next().is_some_and(|h| h.contains('.')))
+        s.contains(':')
+            || s.contains("@sha256:")
+            || (s.contains('/') && s.split('/').next().is_some_and(|h| h.contains('.')))
     }
 
     /// Parses and validates an OCI image reference (e.g. `alpine:3.20`, `ghcr.io/org/app:v1`,
@@ -131,12 +133,13 @@ impl OciImageRef {
         if repository.is_empty()
             || repository.contains("..")
             || !repository.chars().all(|c| {
-                c.is_ascii_lowercase()
-                    || c.is_ascii_digit()
-                    || matches!(c, '/' | '.' | '_' | '-')
+                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '/' | '.' | '_' | '-')
             })
         {
-            return Err(format!("Invalid OCI repository '{}' in '{}'", repository, raw));
+            return Err(format!(
+                "Invalid OCI repository '{}' in '{}'",
+                repository, raw
+            ));
         }
 
         Ok(Self {
@@ -520,7 +523,8 @@ impl OciRegistryClient {
                 .find(|m| {
                     let p = m.get("platform");
                     p.and_then(|x| x.get("os")).and_then(|s| s.as_str()) == Some("linux")
-                        && p.and_then(|x| x.get("architecture")).and_then(|s| s.as_str())
+                        && p.and_then(|x| x.get("architecture"))
+                            .and_then(|s| s.as_str())
                             == Some(preferred_arch)
                 })
                 .or_else(|| {

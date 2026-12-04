@@ -42,8 +42,12 @@ pub(crate) fn resolve_confined_path(
             }
         }
     };
-    let canonical_target = std::fs::canonicalize(&candidate)
-        .map_err(|e| format!("Path does not exist or cannot be resolved ({}): {e}", candidate.display()))?;
+    let canonical_target = std::fs::canonicalize(&candidate).map_err(|e| {
+        format!(
+            "Path does not exist or cannot be resolved ({}): {e}",
+            candidate.display()
+        )
+    })?;
     if !canonical_target.starts_with(&canonical_root) {
         return Err(format!(
             "Access denied: path '{}' escapes workspace root '{}'",
@@ -435,7 +439,8 @@ mod tests {
     fn mcp_server_blocks_path_traversal_escape() {
         let root = std::env::temp_dir().join(format!("arc_mcp_jail_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
-        let outside = std::env::temp_dir().join(format!("arc_mcp_outside_{}.txt", uuid::Uuid::new_v4()));
+        let outside =
+            std::env::temp_dir().join(format!("arc_mcp_outside_{}.txt", uuid::Uuid::new_v4()));
         std::fs::write(&outside, "secret").unwrap();
 
         let err = resolve_confined_path(&root, Some(&outside.to_string_lossy())).unwrap_err();

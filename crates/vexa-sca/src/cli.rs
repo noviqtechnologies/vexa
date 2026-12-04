@@ -1308,7 +1308,8 @@ pub async fn execute(command: Commands, cache_dir: Option<PathBuf>) {
             for rem in &output.remediations {
                 let is_major = rem.action_type == "UPGRADE_DIRECT_MAJOR"
                     || rem.target_version.as_deref().is_some_and(|tv| {
-                        crate::core::semver_utils::classify_semver_change(&rem.current_version, tv).1
+                        crate::core::semver_utils::classify_semver_change(&rem.current_version, tv)
+                            .1
                     });
                 if is_major && !allow_breaking {
                     skipped_breaking += 1;
@@ -3780,14 +3781,13 @@ ignore:
                 None
             };
 
-            let detected_license: Option<String> = health_report
-                .and_then(|hr| {
-                    if hr.licenses.is_empty() {
-                        None
-                    } else {
-                        Some(hr.licenses.join(" OR "))
-                    }
-                });
+            let detected_license: Option<String> = health_report.and_then(|hr| {
+                if hr.licenses.is_empty() {
+                    None
+                } else {
+                    Some(hr.licenses.join(" OR "))
+                }
+            });
 
             let license_score: Option<i32> = detected_license.as_deref().map(|raw_lic| {
                 let cat = LicenseScanner::categorize_license(raw_lic);
@@ -3899,9 +3899,9 @@ ignore:
                             .unwrap_or_default();
                         println!("    [●] Maintenance Quality: {}/100{}", m, sc_detail);
                     }
-                    None => println!(
-                        "    [●] Maintenance Quality: N/A (OpenSSF Scorecard unavailable)"
-                    ),
+                    None => {
+                        println!("    [●] Maintenance Quality: N/A (OpenSSF Scorecard unavailable)")
+                    }
                 }
                 match license_score {
                     Some(l) => println!(

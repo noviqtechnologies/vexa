@@ -2423,7 +2423,10 @@ fn run_doctor(json: bool, metrics: bool) -> bool {
         ("claude_code", ClaudeCodeAdapter::check_integration(cwd)),
         ("cursor", CursorAdapter::check_integration(cwd)),
         ("windsurf", WindsurfAdapter::check_integration(cwd)),
-        ("github_copilot", GitHubCopilotAdapter::check_integration(cwd)),
+        (
+            "github_copilot",
+            GitHubCopilotAdapter::check_integration(cwd),
+        ),
         ("codex_cli", CodexCliAdapter::check_integration(cwd)),
         ("gemini_cli", GeminiCliAdapter::check_integration(cwd)),
         ("cline", ClineAdapter::check_integration(cwd)),
@@ -2478,7 +2481,10 @@ fn run_doctor(json: bool, metrics: bool) -> bool {
     println!("\n=======================================================");
     println!("             VEXA ARC SYSTEM DIAGNOSTIC (DOCTOR)       ");
     println!("=======================================================");
-    println!("Operational Status: {}", overall_status.to_ascii_uppercase());
+    println!(
+        "Operational Status: {}",
+        overall_status.to_ascii_uppercase()
+    );
     println!(
         "Engine Version:     v{} (Rust 2021 Edition)",
         env!("CARGO_PKG_VERSION")
@@ -2499,7 +2505,10 @@ fn run_doctor(json: bool, metrics: bool) -> bool {
         "Emergency Deny:     {} active rules",
         policy.emergency_deny_servers.len()
     );
-    println!("Configured Hosts:   {configured_hosts}/{}", host_checks.len());
+    println!(
+        "Configured Hosts:   {configured_hosts}/{}",
+        host_checks.len()
+    );
     println!("Session Storage:    {session_status}");
     println!("Supported Adapters:");
     for a in &adapters {
@@ -4149,10 +4158,9 @@ fn run_scan_secrets(path: Option<&Path>, redact: bool) -> bool {
                         files_scanned += 1;
                         let ext = file_path.extension().and_then(|e| e.to_str());
                         let findings = match std::str::from_utf8(&bytes) {
-                            Ok(text) => filter_inline_suppressed(
-                                text,
-                                engine.scan_with_context(text, ext),
-                            ),
+                            Ok(text) => {
+                                filter_inline_suppressed(text, engine.scan_with_context(text, ext))
+                            }
                             Err(_) => Vec::new(),
                         };
                         if !findings.is_empty() {
@@ -4226,10 +4234,7 @@ fn run_scan_secrets(path: Option<&Path>, redact: bool) -> bool {
             }
             let ext = p.extension().and_then(|e| e.to_str());
             let raw_findings = match std::str::from_utf8(&raw_bytes) {
-                Ok(text) => filter_inline_suppressed(
-                    text,
-                    engine.scan_with_context(text, ext),
-                ),
+                Ok(text) => filter_inline_suppressed(text, engine.scan_with_context(text, ext)),
                 Err(_) => Vec::new(),
             };
             let findings = raw_findings;

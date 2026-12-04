@@ -127,13 +127,20 @@ pub fn upsert_mcp_server_config(mcp_json_path: &Path, arc_cmd: &str) -> Result<b
         .join(tmp_name);
     {
         use std::io::Write;
-        let mut f = std::fs::File::create(&tmp_path)
-            .map_err(|e| format!("Failed to create temp MCP config {}: {e}", tmp_path.display()))?;
+        let mut f = std::fs::File::create(&tmp_path).map_err(|e| {
+            format!(
+                "Failed to create temp MCP config {}: {e}",
+                tmp_path.display()
+            )
+        })?;
         f.write_all(formatted.as_bytes())
             .and_then(|_| f.sync_all())
             .map_err(|e| {
                 let _ = std::fs::remove_file(&tmp_path);
-                format!("Failed to write temp MCP config {}: {e}", tmp_path.display())
+                format!(
+                    "Failed to write temp MCP config {}: {e}",
+                    tmp_path.display()
+                )
             })?;
     }
     std::fs::rename(&tmp_path, mcp_json_path).map_err(|e| {

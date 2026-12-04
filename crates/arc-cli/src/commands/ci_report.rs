@@ -82,7 +82,8 @@ pub fn generate_ci_report_with_options(
         .map_err(|e| format!("Discovery audit failed: {e}"))?;
 
     let lockfile_path = path.join(".arc").join("mcp-pins.lock");
-    let active_policy = arc_policy_engine::evaluator::PolicyConfig::try_load_with_precedence(Some(path)).ok();
+    let active_policy =
+        arc_policy_engine::evaluator::PolicyConfig::try_load_with_precedence(Some(path)).ok();
     let mut unpinned_mcp_servers = Vec::new();
     for srv in &audit.mcp_servers {
         let pinned_in_lock = load_mcp_pin_from_lockfile(&lockfile_path, &srv.name).is_some();

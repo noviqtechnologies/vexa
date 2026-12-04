@@ -167,7 +167,9 @@ impl ContainerScanner {
                     crate::types::SeverityLevel::High | crate::types::SeverityLevel::Critical
                 )
             });
-            scan_result.supply_chain_findings.extend(dockerfile_findings);
+            scan_result
+                .supply_chain_findings
+                .extend(dockerfile_findings);
             if has_high && scan_result.scan_status == crate::types::ScanStatus::Pass {
                 scan_result.scan_status = crate::types::ScanStatus::Fail;
             }
@@ -271,7 +273,11 @@ impl ContainerScanner {
                 }
             } else if upper.starts_with("USER ") {
                 let user_val = line[5..].trim();
-                if !user_val.is_empty() && user_val != "root" && user_val != "0" && !user_val.starts_with("0:") {
+                if !user_val.is_empty()
+                    && user_val != "root"
+                    && user_val != "0"
+                    && !user_val.starts_with("0:")
+                {
                     has_non_root_user = true;
                 }
             } else if upper.starts_with("RUN ") {

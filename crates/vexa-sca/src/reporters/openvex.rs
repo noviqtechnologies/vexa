@@ -98,11 +98,14 @@ impl VexSuppressionRule {
                     .cve
                     .as_deref()
                     .is_some_and(|c| c.eq_ignore_ascii_case(&norm))
-                || finding.aliases.iter().any(|a| a.eq_ignore_ascii_case(&norm))
+                || finding
+                    .aliases
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(&norm))
         };
 
-        let vuln_match = id_matches(&self.vulnerability_id)
-            || self.aliases.iter().any(|a| id_matches(a));
+        let vuln_match =
+            id_matches(&self.vulnerability_id) || self.aliases.iter().any(|a| id_matches(a));
         if !vuln_match {
             return false;
         }
@@ -125,7 +128,9 @@ impl VexSuppressionRule {
 }
 
 /// Ingests a standard OpenVEX v0.2.0 JSON document and extracts actionable `not_affected` / `fixed` statements.
-pub fn load_openvex_suppressions(path: &std::path::Path) -> Result<Vec<VexSuppressionRule>, String> {
+pub fn load_openvex_suppressions(
+    path: &std::path::Path,
+) -> Result<Vec<VexSuppressionRule>, String> {
     let raw = std::fs::read_to_string(path)
         .map_err(|e| format!("Failed to read OpenVEX file '{}': {}", path.display(), e))?;
     let val: serde_json::Value = serde_json::from_str(&raw)

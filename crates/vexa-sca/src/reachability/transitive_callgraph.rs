@@ -38,7 +38,11 @@ pub fn strip_version_from_segment(segment: &str) -> String {
         .unwrap_or_else(|| trimmed.to_string())
 }
 
-fn resolve_package_dir(source_dir: &Path, pkg_name: &str, parent_dir: Option<&Path>) -> Option<PathBuf> {
+fn resolve_package_dir(
+    source_dir: &Path,
+    pkg_name: &str,
+    parent_dir: Option<&Path>,
+) -> Option<PathBuf> {
     // Prefer nested node_modules inside parent package if present, else hoisted root node_modules
     if let Some(pdir) = parent_dir {
         let nested = pdir.join("node_modules").join(pkg_name);
@@ -55,7 +59,10 @@ fn resolve_package_dir(source_dir: &Path, pkg_name: &str, parent_dir: Option<&Pa
 
 fn is_js_source_file(path: &Path) -> bool {
     matches!(
-        path.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).as_deref(),
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref(),
         Some("js" | "cjs" | "mjs" | "ts" | "mts" | "cts" | "jsx" | "tsx")
     )
 }
@@ -163,9 +170,9 @@ pub fn find_transitive_call_sites(
         // Step 1: Confirm first-party production source imports `direct_dep`
         let app_uses_direct = ast_index.files.values().any(|f| {
             !f.is_test
-                && f.external_imports.keys().any(|imp| {
-                    imp == direct_dep || imp.starts_with(&format!("{}/", direct_dep))
-                })
+                && f.external_imports
+                    .keys()
+                    .any(|imp| imp == direct_dep || imp.starts_with(&format!("{}/", direct_dep)))
         });
         if !app_uses_direct {
             continue;
@@ -249,10 +256,8 @@ mod tests {
 
     #[test]
     fn confirms_two_hop_transitive_call_site_via_oxc_ast() {
-        let dir = std::env::temp_dir().join(format!(
-            "vexa-test-transitive-cg-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("vexa-test-transitive-cg-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("src")).unwrap();
         fs::create_dir_all(dir.join("node_modules/express-jwt/lib")).unwrap();
@@ -294,7 +299,9 @@ mod tests {
 
         let sites = find_transitive_call_sites(&dir, &ast_index, &vuln, &["verify".to_string()]);
         assert_eq!(sites.len(), 1);
-        assert!(sites[0].file.contains("node_modules/express-jwt/lib/index.js"));
+        assert!(sites[0]
+            .file
+            .contains("node_modules/express-jwt/lib/index.js"));
         assert!(sites[0].matched_function.contains("express-jwt"));
         assert!(sites[0].matched_function.contains("verify"));
 

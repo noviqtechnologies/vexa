@@ -314,7 +314,11 @@ pub fn run_mcp_inventory(path: &Path, workstation: bool, json: bool) -> bool {
             format!("{} {}", cmd_str, srv.args.join(" "))
         };
         let wrapped_by_broker = full_cmd.contains("arc protect") || srv.name == "vexa-arc";
-        let src_lower = srv.source_file.to_string_lossy().replace('\\', "/").to_lowercase();
+        let src_lower = srv
+            .source_file
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_lowercase();
         let host_for_config = if src_lower.contains("claude") {
             Some("claude-code")
         } else if src_lower.contains("cursor") {

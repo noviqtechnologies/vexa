@@ -33,7 +33,21 @@ pub(crate) fn validate_browser_url(raw: &str) -> Result<String, String> {
         c.is_control()
             || matches!(
                 c,
-                '&' | '|' | ';' | '`' | '$' | '(' | ')' | '<' | '>' | '"' | '\'' | '\\' | '^' | '%' | '\n' | '\r'
+                '&' | '|'
+                    | ';'
+                    | '`'
+                    | '$'
+                    | '('
+                    | ')'
+                    | '<'
+                    | '>'
+                    | '"'
+                    | '\''
+                    | '\\'
+                    | '^'
+                    | '%'
+                    | '\n'
+                    | '\r'
             )
     }) {
         // Allow percent-encoded sequences only via parsed URL below; reject raw shell metachars
@@ -42,15 +56,30 @@ pub(crate) fn validate_browser_url(raw: &str) -> Result<String, String> {
             c.is_control()
                 || matches!(
                     c,
-                    '&' | '|' | ';' | '`' | '$' | '(' | ')' | '<' | '>' | '"' | '\'' | '\\' | '^' | '\n' | '\r'
+                    '&' | '|'
+                        | ';'
+                        | '`'
+                        | '$'
+                        | '('
+                        | ')'
+                        | '<'
+                        | '>'
+                        | '"'
+                        | '\''
+                        | '\\'
+                        | '^'
+                        | '\n'
+                        | '\r'
                 )
         });
         if has_unsafe {
-            return Err("Verification URL contains disallowed control or shell metacharacters".to_string());
+            return Err(
+                "Verification URL contains disallowed control or shell metacharacters".to_string(),
+            );
         }
     }
-    let parsed = reqwest::Url::parse(trimmed)
-        .map_err(|e| format!("Invalid verification URL: {e}"))?;
+    let parsed =
+        reqwest::Url::parse(trimmed).map_err(|e| format!("Invalid verification URL: {e}"))?;
     match parsed.scheme() {
         "https" => {}
         "http" => {
@@ -59,11 +88,15 @@ pub(crate) fn validate_browser_url(raw: &str) -> Result<String, String> {
                 Some("localhost") | Some("127.0.0.1") | Some("::1")
             );
             if !is_loopback {
-                return Err("Refusing to open non-HTTPS verification URL on non-loopback host".to_string());
+                return Err(
+                    "Refusing to open non-HTTPS verification URL on non-loopback host".to_string(),
+                );
             }
         }
         other => {
-            return Err(format!("Refusing to open verification URL with unsupported scheme '{other}'"));
+            return Err(format!(
+                "Refusing to open verification URL with unsupported scheme '{other}'"
+            ));
         }
     }
     if parsed.host_str().is_none() {

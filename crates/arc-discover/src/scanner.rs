@@ -711,7 +711,8 @@ impl DiscoveryScanner {
             || lower == "opencode.jsonc"
             || lower.ends_with(".claude.json")
             || lower.ends_with("claude_desktop_config.json")
-            || (lower.contains("windsurf") && (lower.ends_with(".json") || lower.ends_with(".jsonc")))
+            || (lower.contains("windsurf")
+                && (lower.ends_with(".json") || lower.ends_with(".jsonc")))
             || (lower == "settings.json"
                 && (path_norm.contains("/.gemini/")
                     || path_norm.contains("/.vscode/")
@@ -796,9 +797,13 @@ impl DiscoveryScanner {
                 "safetensors"
             } else if lower.ends_with(".onnx") {
                 "onnx"
-            } else if lower.ends_with(".pt") || lower.ends_with(".pth") || lower.ends_with(".ckpt") {
+            } else if lower.ends_with(".pt") || lower.ends_with(".pth") || lower.ends_with(".ckpt")
+            {
                 "pytorch"
-            } else if lower.ends_with(".h5") || lower.ends_with(".hdf5") || lower.ends_with(".keras") {
+            } else if lower.ends_with(".h5")
+                || lower.ends_with(".hdf5")
+                || lower.ends_with(".keras")
+            {
                 "keras-hdf5"
             } else if lower.ends_with(".tflite") {
                 "tflite"
@@ -1152,16 +1157,37 @@ impl DiscoveryScanner {
                     if let Some((srv_name, sub)) = rest.split_once('.') {
                         let srv_clean = srv_name.trim_matches('"').trim_matches('\'');
                         if current_name.as_deref() != Some(srv_clean) {
-                            flush(&mut current_name, &mut command, &mut url, &mut args, &mut env_keys, mcp_servers);
+                            flush(
+                                &mut current_name,
+                                &mut command,
+                                &mut url,
+                                &mut args,
+                                &mut env_keys,
+                                mcp_servers,
+                            );
                             current_name = Some(srv_clean.to_string());
                         }
                         let _ = sub;
                     } else {
-                        flush(&mut current_name, &mut command, &mut url, &mut args, &mut env_keys, mcp_servers);
+                        flush(
+                            &mut current_name,
+                            &mut command,
+                            &mut url,
+                            &mut args,
+                            &mut env_keys,
+                            mcp_servers,
+                        );
                         current_name = Some(rest.trim_matches('"').trim_matches('\'').to_string());
                     }
                 } else {
-                    flush(&mut current_name, &mut command, &mut url, &mut args, &mut env_keys, mcp_servers);
+                    flush(
+                        &mut current_name,
+                        &mut command,
+                        &mut url,
+                        &mut args,
+                        &mut env_keys,
+                        mcp_servers,
+                    );
                 }
                 continue;
             }
@@ -1181,12 +1207,22 @@ impl DiscoveryScanner {
                         .map(|s| s.trim().trim_matches('"').trim_matches('\'').to_string())
                         .filter(|s| !s.is_empty())
                         .collect();
-                } else if key.chars().all(|c| c.is_ascii_uppercase() || c == '_' || c.is_ascii_digit()) {
+                } else if key
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c == '_' || c.is_ascii_digit())
+                {
                     env_keys.push(key.to_string());
                 }
             }
         }
-        flush(&mut current_name, &mut command, &mut url, &mut args, &mut env_keys, mcp_servers);
+        flush(
+            &mut current_name,
+            &mut command,
+            &mut url,
+            &mut args,
+            &mut env_keys,
+            mcp_servers,
+        );
     }
 
     fn parse_mcp_config(
@@ -1214,16 +1250,14 @@ impl DiscoveryScanner {
                 if !sval.is_object() {
                     continue;
                 }
-                let command = sval
-                    .get("command")
-                    .and_then(|c| {
-                        c.as_str().map(|s| s.to_string()).or_else(|| {
-                            c.as_array()
-                                .and_then(|arr| arr.first())
-                                .and_then(|v| v.as_str())
-                                .map(|s| s.to_string())
-                        })
-                    });
+                let command = sval.get("command").and_then(|c| {
+                    c.as_str().map(|s| s.to_string()).or_else(|| {
+                        c.as_array()
+                            .and_then(|arr| arr.first())
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string())
+                    })
+                });
                 let url = sval
                     .get("url")
                     .or_else(|| sval.get("serverUrl"))
