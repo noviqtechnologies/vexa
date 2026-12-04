@@ -171,8 +171,12 @@ jobs:
       - name: Enforce Sans-I/O boundary on shared pure crates
         run: |
           for crate_dir in crates/vexa-schema crates/vexa-ast crates/vexa-secrets crates/vexa-sca-engine; do
-            if grep -rnE 'std::fs|std::process::Command|reqwest' "$crate_dir/src"; then
+            if grep -rnE 'std::fs|std::process::Command|\buse[[:space:]]+reqwest\b|\breqwest::' "$crate_dir/src" | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//'; then
               echo "::error::Sans-I/O violation in $crate_dir/src — shared pure crates must not perform disk, subprocess, or HTTP I/O"
+              exit 1
+            fi
+            if grep -qE '^[[:space:]]*reqwest[[:space:]]*=' "$crate_dir/Cargo.toml"; then
+              echo "::error::Sans-I/O violation in $crate_dir/Cargo.toml — shared pure crates must not depend on reqwest"
               exit 1
             fi
           done
