@@ -103,7 +103,7 @@ vexa mcp
 | :--- | :--- |
 | **Noisy SCA alerts** | Real single-pass AST reachability (`oxc_parser` for JS/TS, `rustpython-parser` for Python) with **positive-proof `UNREACHABLE`** verdicts — any ambiguity conservatively stays `UNKNOWN` (no false-safe suppression). |
 | **Malicious & hallucinated packages** | Zero-shell pre-install firewall (`vexa sca wrap`) checks OpenSSF `MAL-*` malware advisories, slopsquatting heuristics, OSV, and provenance before `npm`, `pnpm`, `yarn`, `bun`, `pip`, `uv`, or `cargo` executes. |
-| **Uncontrolled AI coding agents & MCP** | Millisecond native pre-execution hooks across **9 AI coding hosts** enforce secret/DLP blocking (`ARC-DLP-001`), RFC 8785 JCS MCP schema pinning, tool-poisoning quarantine (`ARC-MCP-POISON-001`), and Session Taint DAG tracking. |
+| **Uncontrolled AI coding agents & MCP** | Millisecond native pre-execution hooks across **9 AI coding hosts** enforce secret/DLP blocking (`ARC-DLP-001`), RFC 8785 JCS MCP schema pinning, tool-poisoning quarantine (`ARC-MCP-POISON-001`), deterministic loop/sub-agent circuit breakers (`ARC-CIRCUIT-001`), HMAC-chained audit trails, and Session Taint DAG tracking. |
 | **Flaky CI security gates** | Deterministic exit-code contract (`0` pass, `1` gate failure, `2` config error, `3` incomplete data / advisory outage) so CI fails closed instead of silently passing on network errors. |
 | **Zero-code cloud privacy** | Local-first by default. Optional Vexa Cloud sync (`VexaFactsPayload` v2) transmits structured findings and SBOM/AI-BOM metadata — never raw source code, prompts, or unredacted secrets. |
 
@@ -131,7 +131,7 @@ Vexa uses a 3-tier CLI layout designed for clarity and multi-product growth:
 | `vexa sca scan [path]` | Scan dependencies (npm/pnpm/yarn/bun, PyPI, Cargo, Go, Maven/Gradle, NuGet, RubyGems, Packagist), licenses, SAST, secrets, and OpenVEX (`--vex`) |
 | `vexa sca ci [path]` | Fail-closed CI/CD gate profile (exits `3` on incomplete data or advisory outage; supports `--vex`) |
 | `vexa sca wrap <pm> <args...>` | Pre-install package manager firewall (`npm`, `pnpm`, `yarn`, `bun`, `pip`, `uv`, `cargo`) |
-| `vexa sca fix [--allow-breaking]` | Safe-by-default same-major lockfile remediation with rollback (opt in to major upgrades via `--allow-breaking`) |
+| `vexa sca fix [--package <pkg> --version <ver>] [--allow-breaking]` | Safe-by-default same-major lockfile remediation with rollback (target a single package/version or opt in to major upgrades via `--allow-breaking`) |
 | `vexa sca licenses` | Audit open-source licenses and copyleft risk |
 | `vexa sca container <target>` | Scan remote OCI images (`alpine:3.20`, `ghcr.io/org/app:v1`), `.tar`/`.tar.gz` archives, rootfs (APK/Wolfi/Chainguard, DPKG, RPM + app lockfiles), or audit Dockerfile misconfigurations |
 | `vexa sca score <pkg>` | Package health & supply-chain scorecard (0–100) backed by OSV, CISA KEV, Google `deps.dev`, OpenSSF Scorecard, and SPDX license risk |

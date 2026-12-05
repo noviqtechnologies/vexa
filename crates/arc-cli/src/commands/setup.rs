@@ -638,12 +638,15 @@ mod tests {
         let hb = build_workstation_heartbeat(&tmp);
         assert_eq!(hb.active_policy_seq, 7);
 
-        // Fresh directory with no hooks installed in project dir must not fabricate adapters
-        assert!(
-            matches!(hb.doctor_status.as_str(), "healthy" | "unconfigured"),
-            "unexpected doctor_status: {}",
-            hb.doctor_status
+        // Trust anchor (policy-state.json) without signed_policy.json must fail closed as "degraded"
+        // to prevent silent policy downgrade attacks.
+        assert_eq!(
+            hb.doctor_status, "degraded",
+            "missing signed_policy.json with policy-state.json must report degraded"
         );
+
+        // Remove orphaned trust anchor to verify clean local-only hook detection
+        std::fs::remove_file(arc_dir.join("policy-state.json")).unwrap();
 
         // Installing a real Claude Code hook file in project_dir is detected dynamically
         let claude_dir = tmp.join(".claude");

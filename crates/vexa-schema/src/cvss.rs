@@ -170,12 +170,17 @@ pub fn parse_cvss_score(raw: &str) -> Option<f64> {
     if s.starts_with("CVSS:2.0/") || s.starts_with("AV:") {
         return parse_cvss_v2_vector(s);
     }
+    if s.starts_with("(AV:") && s.ends_with(')') {
+        return parse_cvss_v2_vector(&s[1..s.len() - 1]);
+    }
     None
 }
 
 /// Maps a numeric CVSS score to its qualitative FIRST.org severity rating.
 pub fn severity_from_cvss_score(score: f64) -> String {
-    if score >= 9.0 {
+    if !score.is_finite() || score < 0.0 {
+        "UNKNOWN".to_string()
+    } else if score >= 9.0 {
         "CRITICAL".to_string()
     } else if score >= 7.0 {
         "HIGH".to_string()
@@ -184,7 +189,7 @@ pub fn severity_from_cvss_score(score: f64) -> String {
     } else if score > 0.0 {
         "LOW".to_string()
     } else {
-        "UNKNOWN".to_string()
+        "NONE".to_string()
     }
 }
 

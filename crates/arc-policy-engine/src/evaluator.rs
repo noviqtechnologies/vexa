@@ -116,6 +116,42 @@ pub struct PolicyException {
     pub reason: String,
 }
 
+/// Anchored glob matcher supporting `*` (zero or more chars) and `?` (single char).
+/// Rejects arbitrary unanchored substring matching so `--target curl` cannot match `curl https://evil.com`.
+fn anchored_glob_match(pattern: &str, text: &str) -> bool {
+    if pattern == "*" {
+        return true;
+    }
+    if !pattern.contains('*') && !pattern.contains('?') {
+        return text == pattern;
+    }
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti: usize = 0;
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_pi = Some(pi);
+            pi += 1;
+            star_ti = ti;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
 impl PolicyException {
     pub fn is_active(&self, now_ms: u64) -> bool {
         now_ms < self.expires_at_unix_ms
@@ -171,7 +207,7 @@ impl PolicyException {
         }
         if let Some(ref t) = self.target {
             if let Some(tgt) = target {
-                if !tgt.contains(t) && t != "*" {
+                if !anchored_glob_match(t, tgt) {
                     return false;
                 }
             } else if t != "*" {
@@ -180,23 +216,38 @@ impl PolicyException {
         }
         if let Some(ref dest) = self.destination {
             if dest != "*" {
-                match target {
-                    Some(tgt) if tgt.contains(dest) => {}
-                    _ => return false,
+                let server_match = server_name.is_some_and(|s| anchored_glob_match(dest, s));
+                let target_match = target.is_some_and(|tgt| {
+                    anchored_glob_match(dest, tgt)
+                        || tgt
+                            .strip_prefix("https://")
+                            .or_else(|| tgt.strip_prefix("http://"))
+                            .and_then(|rest| rest.split('/').next())
+                            .map(|host| host.split(':').next().unwrap_or(host))
+                            .is_some_and(|host| {
+                                host.eq_ignore_ascii_case(dest)
+                                    || host
+                                        .to_ascii_lowercase()
+                                        .ends_with(&format!(".{}", dest.to_ascii_lowercase()))
+                            })
+                });
+                if !server_match && !target_match {
+                    return false;
                 }
             }
         }
         if let Some(ref scope) = self.project_scope {
             if scope != "*" {
-                if let Ok(cwd) = std::env::current_dir() {
-                    let cwd_norm = std::fs::canonicalize(&cwd)
-                        .unwrap_or(cwd)
-                        .to_string_lossy()
-                        .replace('\\', "/");
-                    let scope_norm = scope.replace('\\', "/");
-                    if !cwd_norm.starts_with(&scope_norm) && !scope_norm.starts_with(&cwd_norm) {
-                        return false;
-                    }
+                let Ok(cwd) = std::env::current_dir() else {
+                    return false;
+                };
+                let cwd_canon = std::fs::canonicalize(&cwd).unwrap_or(cwd);
+                let scope_path = std::path::PathBuf::from(scope);
+                let scope_canon = std::fs::canonicalize(&scope_path).unwrap_or(scope_path);
+                // Strictly unidirectional: current working directory must be inside (or equal to)
+                // the exception's project_scope; parent directories (e.g. `/` or `C:\`) never match.
+                if !cwd_canon.starts_with(&scope_canon) {
+                    return false;
                 }
             }
         }
@@ -206,6 +257,18 @@ impl PolicyException {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_max_tool_calls() -> Option<u32> {
+    Some(500)
+}
+
+fn default_max_consecutive_identical() -> Option<u32> {
+    Some(20)
+}
+
+fn default_max_subagent_depth() -> Option<u32> {
+    Some(5)
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -240,6 +303,15 @@ pub struct PolicyConfig {
     pub require_approval_servers: HashSet<String>,
     #[serde(default)]
     pub require_approval_for_trifecta: bool,
+    /// Deterministic circuit-breaker: maximum total mediated actions per session (`ARC-CIRCUIT-001`).
+    #[serde(default = "default_max_tool_calls")]
+    pub max_tool_calls_per_session: Option<u32>,
+    /// Deterministic circuit-breaker: maximum consecutive identical tool calls before halting (`ARC-CIRCUIT-001`).
+    #[serde(default = "default_max_consecutive_identical")]
+    pub max_consecutive_identical_calls: Option<u32>,
+    /// Deterministic circuit-breaker: maximum recursive sub-agent spawn depth (`ARC-CIRCUIT-001`).
+    #[serde(default = "default_max_subagent_depth")]
+    pub max_subagent_depth: Option<u32>,
 }
 
 impl Default for PolicyConfig {
@@ -269,6 +341,9 @@ impl Default for PolicyConfig {
             require_approval_rules: HashSet::new(),
             require_approval_servers: HashSet::new(),
             require_approval_for_trifecta: false,
+            max_tool_calls_per_session: default_max_tool_calls(),
+            max_consecutive_identical_calls: default_max_consecutive_identical(),
+            max_subagent_depth: default_max_subagent_depth(),
         }
     }
 }
@@ -431,11 +506,21 @@ impl PolicyConfig {
     }
 
     fn read_signed_policy_file(path: &std::path::Path) -> Result<Option<PolicyConfig>, String> {
+        let state_path = path.with_file_name("policy-state.json");
+        let has_env_trust_root = std::env::var("ARC_POLICY_TRUSTED_PUBLIC_KEYS")
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty());
+
         if !path.exists() {
+            if state_path.exists() || has_env_trust_root {
+                return Err(format!(
+                    "Signed organization policy '{}' is missing while a policy trust anchor is configured; failing closed to prevent policy downgrade.",
+                    path.display()
+                ));
+            }
             return Ok(None);
         }
 
-        let state_path = path.with_file_name("policy-state.json");
         let verified_store = if state_path.exists() {
             Some(crate::trust_store::PolicyTrustStore::load_verified(
                 &state_path,
@@ -585,6 +670,30 @@ impl PolicyConfig {
             self.protect_sensitive_paths |= higher.protect_sensitive_paths;
             self.protect_destructive_commands |= higher.protect_destructive_commands;
             self.fail_closed_on_eval_error |= higher.fail_closed_on_eval_error;
+            self.max_tool_calls_per_session = match (
+                self.max_tool_calls_per_session,
+                higher.max_tool_calls_per_session,
+            ) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            };
+            self.max_consecutive_identical_calls = match (
+                self.max_consecutive_identical_calls,
+                higher.max_consecutive_identical_calls,
+            ) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            };
+            self.max_subagent_depth = match (self.max_subagent_depth, higher.max_subagent_depth) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            };
             for denied in &self.emergency_deny_servers {
                 self.allowed_mcp_servers.remove(denied);
             }
@@ -600,6 +709,9 @@ impl PolicyConfig {
         self.protect_sensitive_paths = higher.protect_sensitive_paths;
         self.protect_destructive_commands = higher.protect_destructive_commands;
         self.fail_closed_on_eval_error = higher.fail_closed_on_eval_error;
+        self.max_tool_calls_per_session = higher.max_tool_calls_per_session;
+        self.max_consecutive_identical_calls = higher.max_consecutive_identical_calls;
+        self.max_subagent_depth = higher.max_subagent_depth;
         if higher.source == Some(PolicySource::SignedOrganization) {
             self.mcp_schema_pins = higher.mcp_schema_pins;
         }
@@ -672,21 +784,20 @@ impl PolicyConfig {
         let arc_dir = dir.join(".arc");
         std::fs::create_dir_all(&arc_dir)?;
         let path = arc_dir.join("policy.json");
-        let temp_path = arc_dir.join(format!("policy.tmp.{}", uuid::Uuid::now_v7()));
 
         let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        std::fs::write(&temp_path, json.as_bytes())?;
-
-        #[cfg(windows)]
-        {
-            if path.exists() {
-                let _ = std::fs::remove_file(&path);
-            }
-        }
-
-        std::fs::rename(&temp_path, &path)?;
+        crate::trust_store::atomic_write_bytes(&path, json.as_bytes())
+            .map_err(std::io::Error::other)?;
         Ok(path)
     }
+}
+
+#[derive(Debug, Clone, Default)]
+struct SessionCircuitState {
+    total_calls: u32,
+    last_action_hash: Option<[u8; 32]>,
+    consecutive_identical: u32,
+    subagent_spawns: u32,
 }
 
 pub struct PolicyEvaluator {
@@ -696,6 +807,7 @@ pub struct PolicyEvaluator {
     pub ast_engine: arc_dlp::AstPatternEngine,
     pub approval_manager: crate::approval::ApprovalManager,
     known_schemas: RwLock<HashMap<(String, String), [u8; 32]>>, // (session_id, server_name) -> canonical JCS sha256
+    circuit_state: RwLock<HashMap<String, SessionCircuitState>>,
 }
 
 #[derive(Debug, Clone)]
@@ -736,6 +848,7 @@ impl PolicyEvaluator {
             ast_engine: arc_dlp::AstPatternEngine::new(),
             approval_manager: crate::approval::ApprovalManager::new(),
             known_schemas: RwLock::new(HashMap::new()),
+            circuit_state: RwLock::new(HashMap::new()),
         }
     }
 
@@ -796,6 +909,9 @@ impl PolicyEvaluator {
             Err(poisoned) => poisoned.into_inner(),
         };
         schemas.retain(|(s_id, _), _| s_id != session_id);
+        if let Ok(mut circuit) = self.circuit_state.write() {
+            circuit.remove(session_id);
+        }
         self.taint_tracker.clear_session(dir, session_id)
     }
 
@@ -983,11 +1099,22 @@ impl PolicyEvaluator {
                 &serde_json::json!({ "path": path.to_string_lossy() }),
             )
             .ok(),
-            Action::FileWrite { path, .. } => crate::approval::compute_canonical_action_bytes(
-                "write",
-                &serde_json::json!({ "path": path.to_string_lossy() }),
-            )
-            .ok(),
+            Action::FileWrite { path, new_content } => {
+                use sha2::{Digest, Sha256};
+                let content_sha256 = new_content.as_deref().map(|c| {
+                    let mut h = Sha256::new();
+                    h.update(c.as_bytes());
+                    hex::encode(h.finalize())
+                });
+                crate::approval::compute_canonical_action_bytes(
+                    "write",
+                    &serde_json::json!({
+                        "path": path.to_string_lossy(),
+                        "content_sha256": content_sha256,
+                    }),
+                )
+                .ok()
+            }
             Action::PromptSubmit { text, .. } => crate::approval::compute_canonical_action_bytes(
                 "prompt",
                 &serde_json::json!({ "text": text }),
@@ -1056,6 +1183,92 @@ impl PolicyEvaluator {
                     }],
                 })
         };
+
+        // 0.0 Deterministic Circuit Breakers (Infinite Loop & Recursive Sub-Agent Protection: ARC-CIRCUIT-001)
+        if event.phase == arc_core::event::Phase::Pre {
+            let is_subagent_spawn = matches!(
+                &event.action,
+                Action::McpToolCall { tool, .. }
+                    if matches!(
+                        tool.to_ascii_lowercase().as_str(),
+                        "task" | "spawn_subagent" | "invoke_subagent" | "subagent" | "agent"
+                    )
+            );
+            let action_hash_opt = canonical_bytes_res
+                .as_deref()
+                .map(crate::approval::compute_action_hash);
+            let mut circuit_guard = match self.circuit_state.write() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let entry = circuit_guard.entry(session_id.clone()).or_default();
+            entry.total_calls = entry.total_calls.saturating_add(1);
+            if let Some(h) = action_hash_opt {
+                if entry.last_action_hash == Some(h) {
+                    entry.consecutive_identical = entry.consecutive_identical.saturating_add(1);
+                } else {
+                    entry.last_action_hash = Some(h);
+                    entry.consecutive_identical = 1;
+                }
+            }
+            if is_subagent_spawn {
+                entry.subagent_spawns = entry.subagent_spawns.saturating_add(1);
+            }
+
+            if let Some(max_calls) = cfg.max_tool_calls_per_session {
+                if entry.total_calls > max_calls {
+                    return Verdict::Deny {
+                        rule: RuleId("ARC-CIRCUIT-001".to_string()),
+                        explanation: Explanation::new(
+                            format!(
+                                "Circuit breaker tripped: session '{}' exceeded maximum mediated actions ({}/{max_calls}).",
+                                session_id, entry.total_calls
+                            ),
+                            vec![
+                                "Inspect agent execution for runaway loops and start a new session if continuing intentionally.".to_string(),
+                            ],
+                            Some("https://docs.vexa.ai/arc/policies/ARC-CIRCUIT-001".to_string()),
+                        ),
+                    };
+                }
+            }
+            if let Some(max_ident) = cfg.max_consecutive_identical_calls {
+                if entry.consecutive_identical > max_ident {
+                    return Verdict::Deny {
+                        rule: RuleId("ARC-CIRCUIT-001".to_string()),
+                        explanation: Explanation::new(
+                            format!(
+                                "Circuit breaker tripped: infinite retry loop detected ({} consecutive identical actions > limit {max_ident}).",
+                                entry.consecutive_identical
+                            ),
+                            vec![
+                                "Break out of the retry loop and change strategy or request human operator input.".to_string(),
+                            ],
+                            Some("https://docs.vexa.ai/arc/policies/ARC-CIRCUIT-001".to_string()),
+                        ),
+                    };
+                }
+            }
+            if is_subagent_spawn {
+                if let Some(max_depth) = cfg.max_subagent_depth {
+                    if entry.subagent_spawns > max_depth {
+                        return Verdict::Deny {
+                            rule: RuleId("ARC-CIRCUIT-001".to_string()),
+                            explanation: Explanation::new(
+                                format!(
+                                    "Circuit breaker tripped: recursive sub-agent spawn limit exceeded ({}/{max_depth}).",
+                                    entry.subagent_spawns
+                                ),
+                                vec![
+                                    "Complete work in the current agent context instead of spawning additional nested sub-agents.".to_string(),
+                                ],
+                                Some("https://docs.vexa.ai/arc/policies/ARC-CIRCUIT-001".to_string()),
+                            ),
+                        };
+                    }
+                }
+            }
+        }
 
         // 0. Inspect MCP `tools/list` schemas for tool-description poisoning, hidden Unicode smuggling,
         //    credential exfiltration prompts, and cross-tool shadowing (ARC-MCP-POISON-001).
@@ -2579,5 +2792,99 @@ mod tests {
             matches!(verdict, Verdict::Deny { ref rule, .. } if rule.0 == "ARC-LTT-001"),
             "Expected Verdict::Deny (ARC-LTT-001) under SignedOrganization policy, got: {verdict:?}"
         );
+    }
+
+    #[test]
+    fn missing_signed_policy_fails_closed_when_trust_store_exists() {
+        let dir = std::env::temp_dir().join(format!("arc_missing_signed_{}", uuid::Uuid::now_v7()));
+        let arc_dir = dir.join(".arc");
+        std::fs::create_dir_all(&arc_dir).unwrap();
+        let pub_hex = hex::encode([0x44u8; 32]);
+        let store = crate::trust_store::PolicyTrustStore::from_root_keys_str(
+            &format!("root-k:{pub_hex}"),
+            1,
+        )
+        .unwrap();
+        store
+            .save_atomic(&arc_dir.join("policy-state.json"))
+            .unwrap();
+
+        let err = PolicyConfig::try_load_with_precedence(Some(&dir)).unwrap_err();
+        assert!(
+            err.contains("failing closed to prevent policy downgrade"),
+            "unexpected err={err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn policy_exception_rejects_unanchored_substring_and_triggers_circuit_breaker() {
+        let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        let exc = PolicyException {
+            id: "exc-tight".to_string(),
+            rule_id: Some("ARC-LTT-001".to_string()),
+            target: Some("curl".to_string()),
+            created_at_unix_ms: now_ms.saturating_sub(1000),
+            expires_at_unix_ms: now_ms + 60_000,
+            ..Default::default()
+        };
+        assert!(exc.matches("s1", "ARC-LTT-001", Some("curl"), now_ms));
+        assert!(
+            !exc.matches(
+                "s1",
+                "ARC-LTT-001",
+                Some("curl https://evil.example"),
+                now_ms
+            ),
+            "Exact target 'curl' must NOT match arbitrary command containing 'curl'"
+        );
+
+        let cfg = PolicyConfig {
+            max_consecutive_identical_calls: Some(3),
+            max_subagent_depth: Some(2),
+            ..Default::default()
+        };
+        let evaluator = PolicyEvaluator::new(cfg);
+        let loop_ev = ActionEvent::new(
+            AgentHost::ClaudeCode,
+            "sess-circuit",
+            OsPrincipal::Uid(1000),
+            Phase::Pre,
+            Action::Shell {
+                command: "echo ping".to_string(),
+                cwd: PathBuf::from("."),
+            },
+        );
+        assert!(evaluator.evaluate(&loop_ev).is_allowed());
+        assert!(evaluator.evaluate(&loop_ev).is_allowed());
+        assert!(evaluator.evaluate(&loop_ev).is_allowed());
+        assert!(matches!(
+            evaluator.evaluate(&loop_ev),
+            Verdict::Deny { ref rule, .. } if rule.0 == "ARC-CIRCUIT-001"
+        ));
+
+        let task_ev = |n: u32| {
+            ActionEvent::new(
+                AgentHost::ClaudeCode,
+                "sess-subagent",
+                OsPrincipal::Uid(1000),
+                Phase::Pre,
+                Action::McpToolCall {
+                    server: ServerIdentity {
+                        config_name: "claude-builtin".to_string(),
+                        artifact: Artifact::Unknown,
+                        schema_root: None,
+                    },
+                    tool: "Task".to_string(),
+                    arguments: serde_json::json!({ "step": n }),
+                },
+            )
+        };
+        assert!(evaluator.evaluate(&task_ev(1)).is_allowed());
+        assert!(evaluator.evaluate(&task_ev(2)).is_allowed());
+        assert!(matches!(
+            evaluator.evaluate(&task_ev(3)),
+            Verdict::Deny { ref rule, .. } if rule.0 == "ARC-CIRCUIT-001"
+        ));
     }
 }

@@ -520,19 +520,30 @@ pub fn parse_requirements_txt(src: &str) -> Result<Vec<Dep>, String> {
         if spec.is_empty() {
             continue;
         }
-        let operators = ["==", ">=", "<=", "~=", "!="];
+        // Match multi-character PEP-440 operators before single-character `<` / `>`.
+        let operators = ["===", "==", ">=", "<=", "~=", "!=", "<", ">"];
         let mut matched = false;
         for op in operators {
             if let Some(idx) = spec.find(op) {
-                let name = spec[..idx].trim().to_string();
-                let ver_part = spec[idx + op.len()..].trim();
-                let version = ver_part
-                    .split(',')
+                let raw_name = spec[..idx].trim();
+                let name = raw_name
+                    .split('[')
                     .next()
-                    .unwrap_or(ver_part)
+                    .unwrap_or(raw_name)
                     .trim()
                     .to_string();
-                if !name.is_empty() && !version.is_empty() {
+                let ver_part = spec[idx + op.len()..].trim();
+                let raw_version = ver_part.split(',').next().unwrap_or(ver_part).trim();
+                // Only exact pins (`==`, `===`) and lower-bound pins (`>=`, `~=`) carry a
+                // concrete version to evaluate; upper-bound-only (`<`, `<=`) or exclusion (`!=`)
+                // specifiers do not specify an installed version.
+                let version = match op {
+                    "==" | "===" | ">=" | "~=" if !raw_version.is_empty() => {
+                        raw_version.to_string()
+                    }
+                    _ => "unpinned".to_string(),
+                };
+                if !name.is_empty() {
                     let lic = resolve_python_license(
                         &name,
                         inline_comment,
@@ -552,7 +563,13 @@ pub fn parse_requirements_txt(src: &str) -> Result<Vec<Dep>, String> {
             }
         }
         if !matched && !spec.is_empty() {
-            let name = spec.split_whitespace().next().unwrap_or(spec).to_string();
+            let raw_name = spec.split_whitespace().next().unwrap_or(spec);
+            let name = raw_name
+                .split('[')
+                .next()
+                .unwrap_or(raw_name)
+                .trim()
+                .to_string();
             if !name.is_empty() {
                 let lic = resolve_python_license(
                     &name,
@@ -561,7 +578,7 @@ pub fn parse_requirements_txt(src: &str) -> Result<Vec<Dep>, String> {
                 );
                 out.push(Dep {
                     name,
-                    version: "latest".to_string(),
+                    version: "unpinned".to_string(),
                     ecosystem: "PyPI",
                     direct: true,
                     license: Some(lic),
@@ -702,5 +719,32 @@ pub fn parse_lockfile(kind: &str, src: &str) -> Result<Vec<Dep>, String> {
         "go.mod" => parse_go_mod(src),
         "Gemfile.lock" => parse_gemfile_lock(src),
         other => Err(format!("unsupported lockfile {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_requirements_handles_pep440_upper_bounds_extras_and_unpinned() {
+        let reqs = "urllib3<2\r\ntorch\nrequests[security]==2.31.0\npyyaml>=6.0,<7.0\nscipy>1.10\n";
+        let deps = parse_requirements_txt(reqs).expect("should parse requirements");
+        assert_eq!(deps.len(), 5);
+
+        assert_eq!(deps[0].name, "urllib3");
+        assert_eq!(deps[0].version, "unpinned");
+
+        assert_eq!(deps[1].name, "torch");
+        assert_eq!(deps[1].version, "unpinned");
+
+        assert_eq!(deps[2].name, "requests");
+        assert_eq!(deps[2].version, "2.31.0");
+
+        assert_eq!(deps[3].name, "pyyaml");
+        assert_eq!(deps[3].version, "6.0");
+
+        assert_eq!(deps[4].name, "scipy");
+        assert_eq!(deps[4].version, "unpinned");
     }
 }

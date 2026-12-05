@@ -21,6 +21,10 @@
 pub struct ContainmentLimits {
     /// Maximum committed memory for the whole job (Windows) or address space per process (Linux).
     pub max_memory_bytes: Option<u64>,
+    /// Maximum active processes in the supervised job (Windows) or RLIMIT_NPROC (Unix).
+    pub max_processes: Option<u32>,
+    /// Maximum user CPU time in seconds for the supervised job (Windows) or RLIMIT_CPU (Unix).
+    pub max_cpu_secs: Option<u64>,
 }
 
 #[cfg(windows)]
@@ -37,6 +41,8 @@ mod imp {
     type DWORD = u32;
 
     const CREATE_SUSPENDED: u32 = 0x0000_0004;
+    const JOB_OBJECT_LIMIT_JOB_TIME: DWORD = 0x0000_0004;
+    const JOB_OBJECT_LIMIT_ACTIVE_PROCESS: DWORD = 0x0000_0008;
     const JOB_OBJECT_LIMIT_JOB_MEMORY: DWORD = 0x0000_0200;
     const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: DWORD = 0x0000_2000;
     #[allow(non_upper_case_globals)]
@@ -118,6 +124,20 @@ mod imp {
                 if let Some(bytes) = limits.max_memory_bytes {
                     info.basic_limit_information.limit_flags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
                     info.job_memory_limit = usize::try_from(bytes).unwrap_or(usize::MAX);
+                }
+                if let Some(max_procs) = limits.max_processes {
+                    if max_procs > 0 {
+                        info.basic_limit_information.limit_flags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+                        info.basic_limit_information.active_process_limit = max_procs;
+                    }
+                }
+                if let Some(cpu_secs) = limits.max_cpu_secs {
+                    if cpu_secs > 0 {
+                        info.basic_limit_information.limit_flags |= JOB_OBJECT_LIMIT_JOB_TIME;
+                        // Windows Job Object user time is in 100-nanosecond ticks.
+                        info.basic_limit_information.per_job_user_time_limit =
+                            i64::try_from(cpu_secs.saturating_mul(10_000_000)).unwrap_or(i64::MAX);
+                    }
                 }
 
                 let ok = SetInformationJobObject(
@@ -224,13 +244,17 @@ mod imp {
             // Put child in its own process group to prevent break-out
             cmd.process_group(0);
 
+            let max_memory = self.limits.max_memory_bytes;
+            let max_procs = self.limits.max_processes;
+            let max_cpu = self.limits.max_cpu_secs;
             #[cfg(target_os = "linux")]
-            {
-                // SAFETY: only async-signal-safe libc calls are made between fork and exec.
-                let parent_pid = unsafe { libc::getpid() };
-                let max_memory = self.limits.max_memory_bytes;
-                unsafe {
-                    cmd.pre_exec(move || {
+            let parent_pid = unsafe { libc::getpid() };
+
+            // SAFETY: only async-signal-safe libc calls are made between fork and exec.
+            unsafe {
+                cmd.pre_exec(move || {
+                    #[cfg(target_os = "linux")]
+                    {
                         // Kill child if Arc parent terminates (PR_SET_PDEATHSIG).
                         if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
                             return Err(std::io::Error::last_os_error());
@@ -250,13 +274,35 @@ mod imp {
                                 return Err(std::io::Error::last_os_error());
                             }
                         }
-                        Ok(())
-                    });
-                }
-            }
-            #[cfg(not(target_os = "linux"))]
-            {
-                let _ = &self.limits;
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    {
+                        let _ = max_memory;
+                    }
+                    if let Some(cpu_secs) = max_cpu {
+                        if cpu_secs > 0 {
+                            let lim = libc::rlimit {
+                                rlim_cur: cpu_secs as libc::rlim_t,
+                                rlim_max: cpu_secs as libc::rlim_t,
+                            };
+                            if libc::setrlimit(libc::RLIMIT_CPU, &lim) != 0 {
+                                return Err(std::io::Error::last_os_error());
+                            }
+                        }
+                    }
+                    if let Some(procs) = max_procs {
+                        if procs > 0 {
+                            let lim = libc::rlimit {
+                                rlim_cur: procs as libc::rlim_t,
+                                rlim_max: procs as libc::rlim_t,
+                            };
+                            if libc::setrlimit(libc::RLIMIT_NPROC, &lim) != 0 {
+                                return Err(std::io::Error::last_os_error());
+                            }
+                        }
+                    }
+                    Ok(())
+                });
             }
         }
 
@@ -386,6 +432,8 @@ mod tests {
         let supervisor = OsProcessSupervisor::with_limits(ContainmentLimits {
             // Generous limit: must not prevent a trivial child from starting on any platform.
             max_memory_bytes: Some(4 * 1024 * 1024 * 1024),
+            max_processes: Some(32),
+            max_cpu_secs: Some(60),
         })
         .expect("should create supervisor");
         let mut cmd = sleeper();

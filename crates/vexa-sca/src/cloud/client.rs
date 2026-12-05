@@ -711,9 +711,24 @@ impl CloudClient {
             .filter(|s| !s.trim().is_empty())
             .or_else(|| AuthManager::load_stored_credentials().and_then(|c| c.org_slug));
 
+        let idempotency_seed = format!(
+            "{}:{}:{}:{}:{}",
+            org_slug.as_deref().unwrap_or("default"),
+            payload.project_name,
+            payload.branch.as_deref().unwrap_or("main"),
+            payload.commit_sha.as_deref().unwrap_or("none"),
+            payload.timestamp
+        );
+        let idempotency_key: String =
+            <sha2::Sha256 as sha2::Digest>::digest(idempotency_seed.as_bytes())
+                .iter()
+                .map(|b| format!("{:02x}", b))
+                .collect();
+
         let mut req = client
             .post(&sync_url)
-            .header("Authorization", format!("Bearer {}", token));
+            .header("Authorization", format!("Bearer {}", token))
+            .header("Idempotency-Key", idempotency_key);
 
         if let Some(ref org) = org_slug {
             req = req.header("X-Vexa-Org", org);

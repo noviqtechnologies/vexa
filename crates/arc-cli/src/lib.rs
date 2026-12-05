@@ -2584,7 +2584,12 @@ fn build_protected_broker(
     let evaluator = PolicyEvaluator::new(policy);
     let session_dir = resolve_session_storage_dir(None, false).ok();
     if let Some(ref dir) = session_dir {
-        let _ = evaluator.load_session_state(dir, session);
+        if let Err(e) = evaluator.load_session_state(dir, session) {
+            eprintln!(
+                "[Arc Protect] Session state for '{session}' is corrupt or tampered: {e} (failing closed)"
+            );
+            return None;
+        }
     }
     let telemetry_client = arc_telemetry::TelemetryClient::from_environment();
     let telemetry_sink = if telemetry_client.enabled() {
@@ -2599,6 +2604,8 @@ fn build_protected_broker(
         .with_telemetry(telemetry_sink)
         .with_limits(arc_hooks::ContainmentLimits {
             max_memory_bytes: max_memory_mb.map(|mb| mb.saturating_mul(1024 * 1024)),
+            max_processes: Some(64),
+            max_cpu_secs: None,
         });
     if let Some(dir) = session_dir {
         broker = broker.with_session_storage_dir(dir);

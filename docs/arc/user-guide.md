@@ -218,8 +218,8 @@ vexa arc policy sync
 vexa arc policy rotate-key --envelope ./rotation-2026-q4.json
 ```
 
-* `policy-state.json` stores `active_keys`, permanent `revoked_key_ids`, monotonic `min_sequence` and `rotation_sequence`, and a canonical SHA-256 `state_sha256` integrity digest.
-* Any local tampering, rollback, expired envelope, untrusted key, or revoked key causes fail-closed rejection.
+* `policy-state.json` stores `active_keys`, permanent `revoked_key_ids`, monotonic `min_sequence` and `rotation_sequence`, and a keyed HMAC-SHA256 `state_sha256` integrity tag authenticated with a per-workstation key outside the workspace (`~/.arc/trust.key` or `ARC_TRUST_STATE_HMAC_KEY`).
+* Any local tampering, missing `signed_policy.json` when a trust anchor is configured (downgrade protection), rollback, expired envelope, untrusted key, or revoked key causes fail-closed rejection.
 
 > [!NOTE]
 > **Troubleshooting `No anchored policy trust root found`:** If `vexa doctor` or any `vexa arc` command fails with `No anchored policy trust root found`, an `.arc/signed_policy.json` file exists (in the current directory or `~/.arc/signed_policy.json`) without a matching `policy-state.json` trust store or `ARC_POLICY_TRUSTED_PUBLIC_KEYS` environment variable. Either provision the root key with `vexa arc policy trust-init --root-key <key-id:hex> -p <dir>`, set `ARC_POLICY_TRUSTED_PUBLIC_KEYS` (and `ARC_POLICY_MIN_SEQUENCE`), or remove/rename the stale `signed_policy.json`.
@@ -818,7 +818,7 @@ arc session dag my-session-id --json
 
 #### Operational Audit Reporting (`arc session report`)
 
-On each mediated agent tool execution or prompt ingestion, Arc appends a structured record to `<storage_dir>/<session_id>.audit.jsonl` recording event UUID, action/tool, verdict (`Allow`, `Deny`, `RequireApproval`, `Quarantine`), rule ID, and secret redaction count.
+On each mediated agent tool execution or prompt ingestion, Arc appends a locked, `fsync`-backed, tamper-evident HMAC-chained record (`prev_hash` + `record_hmac`, verifiable via `SessionAuditRecord::verify_chain`) to `<storage_dir>/<session_id>.audit.jsonl` recording event UUID, action/tool, verdict (`Allow`, `Deny`, `RequireApproval`, `Quarantine`), rule ID, and secret redaction count.
 
 ```bash
 # Generate audit summary for the latest active session:

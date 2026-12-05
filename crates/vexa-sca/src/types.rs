@@ -150,7 +150,7 @@ impl PkgInfo {
         let version = version.into();
         let ecosystem = ecosystem.into();
         let id = format!("{}@{}", name, version);
-        let purl = format!("pkg:{}/{}@{}", ecosystem, name, version);
+        let purl = vexa_schema::openvex::build_purl(Some(&ecosystem), &name, &version);
         Self {
             id,
             name,

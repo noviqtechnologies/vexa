@@ -262,7 +262,17 @@ impl VulnScanner {
                     pkg.ecosystem.to_ascii_lowercase(),
                     pkg.name.to_ascii_lowercase(),
                 );
-                let matches = offline_map.get(&key).cloned().unwrap_or_default();
+                let matches: Vec<Value> = offline_map
+                    .get(&key)
+                    .map(|list| {
+                        list.iter()
+                            .filter(|adv| {
+                                Self::advisory_affects_version(adv, &pkg.name, &pkg.version)
+                            })
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 results_map.insert(pkg.id.clone(), matches);
             }
         } else {
@@ -932,20 +942,134 @@ impl VulnScanner {
         result
     }
 
+    /// Evaluates OSV `affected[].versions[]` and `affected[].ranges[]` (`SEMVER` / `ECOSYSTEM`)
+    /// so offline `.vexadb` scans never produce false positives on patched versions.
+    pub fn advisory_affects_version(adv: &Value, pkg_name: &str, installed: &str) -> bool {
+        let Some(affected) = adv.get("affected").and_then(|a| a.as_array()) else {
+            return true;
+        };
+        if affected.is_empty() {
+            return true;
+        }
+        let installed_ver = crate::core::semver_utils::clean_or_coerce_version(installed);
+        let mut saw_matching_pkg = false;
+
+        for aff in affected {
+            if let Some(name) = aff
+                .get("package")
+                .and_then(|p| p.get("name"))
+                .and_then(|n| n.as_str())
+            {
+                if !name.eq_ignore_ascii_case(pkg_name) {
+                    continue;
+                }
+            }
+            saw_matching_pkg = true;
+
+            if let Some(versions) = aff.get("versions").and_then(|v| v.as_array()) {
+                if versions
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .any(|v| v.trim().eq_ignore_ascii_case(installed.trim()))
+                {
+                    return true;
+                }
+            }
+
+            if let Some(ranges) = aff.get("ranges").and_then(|r| r.as_array()) {
+                for range in ranges {
+                    let rtype = range.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                    if !matches!(rtype, "SEMVER" | "ECOSYSTEM") {
+                        continue;
+                    }
+                    let Some(events) = range.get("events").and_then(|e| e.as_array()) else {
+                        continue;
+                    };
+                    let mut in_affected_window = false;
+                    for ev in events {
+                        if let Some(intro) = ev.get("introduced").and_then(|v| v.as_str()) {
+                            if intro == "0" {
+                                in_affected_window = true;
+                            } else if let (Some(inst), Some(iv)) = (
+                                &installed_ver,
+                                crate::core::semver_utils::clean_or_coerce_version(intro),
+                            ) {
+                                if inst >= &iv {
+                                    in_affected_window = true;
+                                }
+                            } else if installed.trim() >= intro.trim() {
+                                in_affected_window = true;
+                            }
+                        } else if let Some(fixed) = ev.get("fixed").and_then(|v| v.as_str()) {
+                            if let (Some(inst), Some(fv)) = (
+                                &installed_ver,
+                                crate::core::semver_utils::clean_or_coerce_version(fixed),
+                            ) {
+                                if inst >= &fv {
+                                    in_affected_window = false;
+                                }
+                            } else if installed.trim() >= fixed.trim() {
+                                in_affected_window = false;
+                            }
+                        } else if let Some(last_aff) =
+                            ev.get("last_affected").and_then(|v| v.as_str())
+                        {
+                            if let (Some(inst), Some(lv)) = (
+                                &installed_ver,
+                                crate::core::semver_utils::clean_or_coerce_version(last_aff),
+                            ) {
+                                if inst > &lv {
+                                    in_affected_window = false;
+                                }
+                            } else if installed.trim() > last_aff.trim() {
+                                in_affected_window = false;
+                            }
+                        }
+                    }
+                    if in_affected_window {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        !saw_matching_pkg
+    }
+
     fn determine_severity(&self, adv: &Value) -> SeverityInfo {
-        let mut score = None;
-        let mut vector = None;
+        let mut best_rank: u8 = 0;
+        let mut score: Option<f64> = None;
+        let mut vector: Option<String> = None;
+
+        let mut consider_entry = |s: &Value| {
+            let stype = s.get("type").and_then(|t| t.as_str()).unwrap_or("");
+            let rank = match stype {
+                "CVSS_V4" => 3,
+                "CVSS_V3" => 2,
+                "CVSS_V2" => 1,
+                _ => 0,
+            };
+            if rank > best_rank {
+                if let Some(sc) = s.get("score").and_then(|sc| sc.as_str()) {
+                    if let Some(computed) = vexa_core::cvss::parse_cvss_score(sc) {
+                        best_rank = rank;
+                        score = Some(computed);
+                        vector = Some(sc.to_string());
+                    }
+                }
+            }
+        };
 
         if let Some(sev_arr) = adv.get("severity").and_then(|v| v.as_array()) {
             for s in sev_arr {
-                let stype = s.get("type").and_then(|t| t.as_str()).unwrap_or("");
-                if matches!(stype, "CVSS_V4" | "CVSS_V3" | "CVSS_V2") {
-                    if let Some(sc) = s.get("score").and_then(|sc| sc.as_str()) {
-                        vector = Some(sc.to_string());
-                        if let Some(computed) = vexa_core::cvss::parse_cvss_score(sc) {
-                            score = Some(computed);
-                            break;
-                        }
+                consider_entry(s);
+            }
+        }
+        if let Some(aff_arr) = adv.get("affected").and_then(|v| v.as_array()) {
+            for aff in aff_arr {
+                if let Some(sev_arr) = aff.get("severity").and_then(|v| v.as_array()) {
+                    for s in sev_arr {
+                        consider_entry(s);
                     }
                 }
             }
@@ -963,26 +1087,18 @@ impl VulnScanner {
 
         // Harmonize severity level with standard FIRST.org CVSS qualitative rating scale
         if let Some(sc) = score {
-            let cvss_level =
-                SeverityLevel::from_str_loose(&vexa_core::cvss::severity_from_cvss_score(sc));
-
-            // CVSS qualitative score is authoritative when vector or score is present
-            if cvss_level != SeverityLevel::Unknown {
-                level = cvss_level;
+            let rating = vexa_core::cvss::severity_from_cvss_score(sc);
+            if rating == "NONE" {
+                level = SeverityLevel::Low;
+            } else {
+                let cvss_level = SeverityLevel::from_str_loose(&rating);
+                if cvss_level != SeverityLevel::Unknown {
+                    level = cvss_level;
+                }
             }
         }
 
-        if level == SeverityLevel::Unknown {
-            level = SeverityLevel::Medium;
-        }
-
-        let final_score = score.unwrap_or(match level {
-            SeverityLevel::Critical => 9.5,
-            SeverityLevel::High => 7.5,
-            SeverityLevel::Medium => 5.5,
-            SeverityLevel::Low => 2.5,
-            SeverityLevel::Unknown => 5.0,
-        });
+        let final_score = score.unwrap_or(0.0);
 
         SeverityInfo {
             level,
@@ -993,6 +1109,12 @@ impl VulnScanner {
 
     fn extract_cwes(&self, adv: &Value) -> Vec<String> {
         let mut cwes = Vec::new();
+        let mut push_cwe = |id: &str| {
+            let s = id.trim().to_string();
+            if !s.is_empty() && !cwes.contains(&s) {
+                cwes.push(s);
+            }
+        };
         if let Some(ids) = adv
             .get("database_specific")
             .and_then(|d| d.get("cwe_ids"))
@@ -1000,7 +1122,22 @@ impl VulnScanner {
         {
             for id in ids {
                 if let Some(s) = id.as_str() {
-                    cwes.push(s.to_string());
+                    push_cwe(s);
+                }
+            }
+        }
+        if let Some(aff_arr) = adv.get("affected").and_then(|a| a.as_array()) {
+            for aff in aff_arr {
+                if let Some(ids) = aff
+                    .get("database_specific")
+                    .and_then(|d| d.get("cwe_ids"))
+                    .and_then(|c| c.as_array())
+                {
+                    for id in ids {
+                        if let Some(s) = id.as_str() {
+                            push_cwe(s);
+                        }
+                    }
                 }
             }
         }

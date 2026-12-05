@@ -316,7 +316,11 @@ impl YarnLockParser {
         if let Some(npm_idx) = trimmed.find("@npm:") {
             let after_npm = &trimmed[npm_idx + 5..];
             // If `after_npm` contains another `@` (not at index 0 for scoped pkg), it's `real-pkg@range`
-            if let Some(at_pos) = after_npm[1..].find('@').map(|i| i + 1) {
+            if let Some(at_pos) = after_npm
+                .get(1..)
+                .and_then(|rest| rest.find('@'))
+                .map(|i| i + 1)
+            {
                 let real_pkg = &after_npm[..at_pos];
                 if !real_pkg.is_empty() {
                     return Some(real_pkg.to_string());

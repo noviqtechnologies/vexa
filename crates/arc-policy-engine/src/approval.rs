@@ -341,6 +341,40 @@ impl DesktopSessionPreflight {
     }
 }
 
+/// Spawns a modal command and enforces `timeout_secs` across Windows, macOS, and Linux.
+/// Kills the child process and returns `ApprovalPromptError::TimedOut` if the deadline elapses.
+fn run_command_with_timeout(
+    cmd: &mut Command,
+    timeout_secs: u64,
+) -> Result<std::process::Output, ApprovalPromptError> {
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| ApprovalPromptError::SpawnError(e.to_string()))?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                return child
+                    .wait_with_output()
+                    .map_err(|e| ApprovalPromptError::IoError(e.to_string()));
+            }
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(ApprovalPromptError::TimedOut);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(ApprovalPromptError::IoError(e.to_string()));
+            }
+        }
+    }
+}
+
 /// Spawns an isolated OS modal dialog completely detached from parent process stdin/stderr.
 pub struct ApprovalModal;
 
@@ -471,24 +505,23 @@ if ($result -eq [System.Windows.Forms.DialogResult]::OK) {
 }
 "#;
 
-        let output = Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-                ps_script,
-            ])
-            .env("ARC_MODAL_RULE", rule_id)
-            .env("ARC_MODAL_ACTION", action_summary)
-            .env("ARC_MODAL_EXPLANATION", explanation)
-            .env("ARC_MODAL_PIN", expected_pin)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .map_err(|e| ApprovalPromptError::SpawnError(e.to_string()))?;
+        let mut cmd = Command::new("powershell");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            ps_script,
+        ])
+        .env("ARC_MODAL_RULE", rule_id)
+        .env("ARC_MODAL_ACTION", action_summary)
+        .env("ARC_MODAL_EXPLANATION", explanation)
+        .env("ARC_MODAL_PIN", expected_pin)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+        let output = run_command_with_timeout(&mut cmd, DEFAULT_PIN_EXPIRY_SECS)?;
 
         let res = String::from_utf8_lossy(&output.stdout).trim().to_string();
         if res.is_empty() || res == "CANCEL" {
@@ -512,13 +545,12 @@ if ($result -eq [System.Windows.Forms.DialogResult]::OK) {
             "display dialog \"VEXA ARC SECURITY AUTHORIZATION\\n\\nRule: {safe_rule}\\nAction: {safe_action}\\n\\nTo approve, enter verification PIN {expected_pin}:\" default answer \"\" with title \"Vexa Arc Security Authorization\" buttons {{\"Deny\", \"Approve\"}} default button \"Approve\" with icon caution"
         );
 
-        let output = Command::new("osascript")
-            .args(["-e", &script])
+        let mut cmd = Command::new("osascript");
+        cmd.args(["-e", &script])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .map_err(|e| ApprovalPromptError::SpawnError(e.to_string()))?;
+            .stderr(std::process::Stdio::null());
+        let output = run_command_with_timeout(&mut cmd, DEFAULT_PIN_EXPIRY_SECS)?;
 
         if !output.status.success() {
             return Err(ApprovalPromptError::Cancelled);
@@ -545,7 +577,8 @@ if ($result -eq [System.Windows.Forms.DialogResult]::OK) {
             rule_id, action_summary, expected_pin
         );
 
-        let res = Command::new("zenity")
+        let mut zenity_cmd = Command::new("zenity");
+        zenity_cmd
             .args([
                 "--entry",
                 "--title=Vexa Arc Security Authorization",
@@ -553,18 +586,21 @@ if ($result -eq [System.Windows.Forms.DialogResult]::OK) {
             ])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .output();
-
-        if let Ok(out) = res {
-            if out.status.success() {
-                return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
-            } else {
-                return Err(ApprovalPromptError::Cancelled);
+            .stderr(std::process::Stdio::null());
+        match run_command_with_timeout(&mut zenity_cmd, DEFAULT_PIN_EXPIRY_SECS) {
+            Ok(out) => {
+                if out.status.success() {
+                    return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
+                } else {
+                    return Err(ApprovalPromptError::Cancelled);
+                }
             }
+            Err(ApprovalPromptError::TimedOut) => return Err(ApprovalPromptError::TimedOut),
+            Err(_) => {}
         }
 
-        let kdialog_res = Command::new("kdialog")
+        let mut kdialog_cmd = Command::new("kdialog");
+        kdialog_cmd
             .args([
                 "--inputbox",
                 &text,
@@ -573,15 +609,17 @@ if ($result -eq [System.Windows.Forms.DialogResult]::OK) {
             ])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .output();
-
-        if let Ok(k_out) = kdialog_res {
-            if k_out.status.success() {
-                return Ok(String::from_utf8_lossy(&k_out.stdout).trim().to_string());
-            } else {
-                return Err(ApprovalPromptError::Cancelled);
+            .stderr(std::process::Stdio::null());
+        match run_command_with_timeout(&mut kdialog_cmd, DEFAULT_PIN_EXPIRY_SECS) {
+            Ok(k_out) => {
+                if k_out.status.success() {
+                    return Ok(String::from_utf8_lossy(&k_out.stdout).trim().to_string());
+                } else {
+                    return Err(ApprovalPromptError::Cancelled);
+                }
             }
+            Err(ApprovalPromptError::TimedOut) => return Err(ApprovalPromptError::TimedOut),
+            Err(_) => {}
         }
 
         Err(ApprovalPromptError::SpawnError(
@@ -631,6 +669,7 @@ impl ApprovalManager {
 
     /// Evaluates whether an unconsumed grant is already recorded for this canonical action.
     /// If present and valid, consumes it atomically and returns true.
+    /// Fails closed (`false`) if the internal approval mutex is poisoned.
     pub fn check_and_consume_grant(
         &self,
         canonical_bytes: &[u8],
@@ -638,9 +677,28 @@ impl ApprovalManager {
         rule_id: &str,
     ) -> bool {
         let grant_key = compute_grant_key(canonical_bytes, session_id, rule_id);
+        self.consume_grant_by_key(&grant_key)
+    }
+
+    /// Atomically consumes a grant by its exact `grant_key`. Used by inline brokers
+    /// immediately after `request_approval` succeeds so single-use grants cannot be replayed.
+    pub fn consume_grant_by_key(&self, grant_key: &[u8; 32]) -> bool {
         let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
-        let mut store = self.store.lock().unwrap();
-        store.consume_grant(&grant_key, now_ms)
+        let Ok(mut store) = self.store.lock() else {
+            return false;
+        };
+        store.consume_grant(grant_key, now_ms)
+    }
+
+    fn lock_store_fail_closed(&self) -> Result<std::sync::MutexGuard<'_, ApprovalStore>, Verdict> {
+        self.store.lock().map_err(|_| Verdict::Deny {
+            rule: RuleId("ARC-EVAL-ERR-001".to_string()),
+            explanation: Explanation::new(
+                "ApprovalStore mutex poisoned (fail-closed).",
+                vec!["Restart the Arc broker process to restore clean approval state.".to_string()],
+                Some("https://docs.vexa.ai/arc/policies/ARC-EVAL-ERR-001".to_string()),
+            ),
+        })
     }
 
     /// Primary out-of-band confirmation workflow for stdio / standalone mediated sessions.
@@ -677,7 +735,7 @@ impl ApprovalManager {
 
         // 1. Lockout Check
         {
-            let store = self.store.lock().unwrap();
+            let store = self.lock_store_fail_closed()?;
             if store.is_locked_out(session_id, rule_id, &action_hash, now_ms) {
                 return Err(Verdict::Deny {
                     rule: RuleId("ARC-AUTH-LOCKED-OUT".to_string()),
@@ -695,7 +753,7 @@ impl ApprovalManager {
 
         // 2. Rolling Rate-Limit Check
         {
-            let mut store = self.store.lock().unwrap();
+            let mut store = self.lock_store_fail_closed()?;
             store.check_rate_limit(now_ms)?;
         }
 
@@ -726,7 +784,7 @@ impl ApprovalManager {
 
         // Record prompt in rate-limiting tracker
         {
-            let mut store = self.store.lock().unwrap();
+            let mut store = self.lock_store_fail_closed()?;
             store.record_prompt(now_ms);
         }
 
@@ -775,12 +833,12 @@ impl ApprovalManager {
                             granted_by: "human_operator_os_modal".to_string(),
                         };
 
-                        let mut store = self.store.lock().unwrap();
+                        let mut store = self.lock_store_fail_closed()?;
                         store.record_grant(grant.clone());
                         return Ok(grant);
                     } else if attempts >= MAX_PIN_ATTEMPTS {
                         // 3 failed attempts: institute 15-minute rate-lockout and deny immediately
-                        let mut store = self.store.lock().unwrap();
+                        let mut store = self.lock_store_fail_closed()?;
                         store.set_lockout(session_id, rule_id, &action_hash, now_ms);
 
                         return Err(Verdict::Deny {

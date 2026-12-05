@@ -37,7 +37,7 @@ pub fn purl_encode(s: &str) -> String {
     out
 }
 
-/// Normalizes ecosystem labels into canonical PURL types (`crates.io` -> `cargo`, `yarn`/`pnpm`/`bun` -> `npm`).
+/// Normalizes ecosystem labels into canonical ECMA-427 PURL types (`crates.io` -> `cargo`, `go` -> `golang`, `yarn`/`pnpm`/`bun` -> `npm`).
 pub fn normalize_purl_ecosystem(ecosystem: Option<&str>) -> String {
     match ecosystem
         .unwrap_or("generic")
@@ -46,20 +46,59 @@ pub fn normalize_purl_ecosystem(ecosystem: Option<&str>) -> String {
         .as_str()
     {
         "crates.io" | "cargo" => "cargo".to_string(),
-        "pypi" => "pypi".to_string(),
+        "pypi" | "python" | "pip" => "pypi".to_string(),
+        "go" | "golang" => "golang".to_string(),
+        "maven" | "java" | "gradle" => "maven".to_string(),
+        "rubygems" | "ruby" | "gem" => "gem".to_string(),
+        "nuget" => "nuget".to_string(),
+        "packagist" | "composer" => "composer".to_string(),
         "pnpm" | "yarn" | "bun" | "npm" => "npm".to_string(),
         "" => "generic".to_string(),
         other => other.to_string(),
     }
 }
 
-/// Builds a spec-compliant Package URL (`pkg:npm/%40scope/name@1.0.0`, `pkg:cargo/serde@1.0.0`).
+/// Builds a spec-compliant ECMA-427 Package URL (`pkg:npm/%40scope/name@1.0.0`, `pkg:maven/group/artifact@1.0.0`, `pkg:golang/github.com/org/mod@v1.0.0`).
 pub fn build_purl(ecosystem: Option<&str>, package_name: &str, version: &str) -> String {
     let eco = normalize_purl_ecosystem(ecosystem);
+    let encoded_name = match eco.as_str() {
+        "maven" => {
+            if let Some((group, artifact)) = package_name.split_once(':') {
+                format!("{}/{}", purl_encode(group), purl_encode(artifact))
+            } else {
+                purl_encode(package_name)
+            }
+        }
+        "pypi" => {
+            // PEP 503 normalization: lowercase and collapse runs of [-_.] to '-'
+            let mut norm = String::with_capacity(package_name.len());
+            let mut prev_sep = false;
+            for ch in package_name.chars() {
+                if ch == '-' || ch == '_' || ch == '.' {
+                    if !prev_sep {
+                        norm.push('-');
+                        prev_sep = true;
+                    }
+                } else {
+                    norm.push(ch.to_ascii_lowercase());
+                    prev_sep = false;
+                }
+            }
+            purl_encode(&norm)
+        }
+        _ => {
+            // Preserve '/' path separators for scoped npm (@scope/pkg -> %40scope/pkg) and golang modules
+            package_name
+                .split('/')
+                .map(purl_encode)
+                .collect::<Vec<_>>()
+                .join("/")
+        }
+    };
     format!(
         "pkg:{}/{}@{}",
         purl_encode(&eco),
-        purl_encode(package_name),
+        encoded_name,
         purl_encode(version)
     )
 }
@@ -68,7 +107,7 @@ pub fn build_purl(ecosystem: Option<&str>, package_name: &str, version: &str) ->
 pub fn classify_vex_status(reachability: &str, reachability_reason: Option<&str>) -> VexStatus {
     let reach = reachability.trim().to_ascii_uppercase();
     let has_positive_proof = reachability_reason == Some(NO_USAGE_REASON);
-    if reach == "UNREACHABLE" && has_positive_proof {
+    if (reach == "UNREACHABLE" || reach == "NOT_REACHABLE") && has_positive_proof {
         VexStatus::NotAffected
     } else if reach == "REACHABLE" {
         VexStatus::Affected

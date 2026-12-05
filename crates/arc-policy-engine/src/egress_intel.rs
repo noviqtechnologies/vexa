@@ -10,7 +10,7 @@
 
 use arc_core::event::Action;
 use regex::Regex;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::LazyLock;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,19 +70,57 @@ fn extra_oast_domains() -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn is_public_ipv4(host: &str) -> Option<String> {
-    let bare = host.split(':').next().unwrap_or(host);
-    let ip: Ipv4Addr = bare.parse().ok()?;
-    if ip.is_loopback()
+fn is_public_ipv4_addr(ip: Ipv4Addr) -> bool {
+    !(ip.is_loopback()
         || ip.is_private()
         || ip.is_link_local()
         || ip.is_unspecified()
         || ip.is_broadcast()
-        || ip.is_multicast()
-    {
-        return None;
+        || ip.is_multicast())
+}
+
+fn is_public_ipv6_addr(ip: Ipv6Addr) -> bool {
+    if let Some(mapped_v4) = ip.to_ipv4_mapped() {
+        return is_public_ipv4_addr(mapped_v4);
     }
-    Some(ip.to_string())
+    !(ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || ip.is_unique_local()
+        || ip.is_unicast_link_local())
+}
+
+fn is_public_ip(host: &str) -> Option<String> {
+    // Handle bracketed IPv6 literals like `[2606:4700::1]:443`
+    let bare = if let Some(rest) = host.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(host)
+    } else {
+        host.split(':').next().unwrap_or(host)
+    };
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(v4) if is_public_ipv4_addr(v4) => Some(v4.to_string()),
+            IpAddr::V6(v6) if is_public_ipv6_addr(v6) => Some(v6.to_string()),
+            _ => None,
+        };
+    }
+    // Detect non-canonical single-integer decimal or hex IPv4 encodings (e.g. `0x2d21209c` or `757145756`)
+    if let Some(hex_str) = bare.strip_prefix("0x") {
+        if let Ok(num) = u32::from_str_radix(hex_str, 16) {
+            let v4 = Ipv4Addr::from(num);
+            if is_public_ipv4_addr(v4) {
+                return Some(v4.to_string());
+            }
+        }
+    } else if !bare.is_empty() && bare.bytes().all(|b| b.is_ascii_digit()) {
+        if let Ok(num) = bare.parse::<u32>() {
+            let v4 = Ipv4Addr::from(num);
+            if is_public_ipv4_addr(v4) {
+                return Some(v4.to_string());
+            }
+        }
+    }
+    None
 }
 
 fn host_matches_domain(host: &str, domain: &str) -> bool {
@@ -174,12 +212,12 @@ pub fn inspect_text_for_egress_risk(text: &str) -> Option<EgressRiskFinding> {
             }
         }
 
-        if let Some(ip) = is_public_ipv4(host) {
+        if let Some(ip) = is_public_ip(host) {
             return Some(EgressRiskFinding {
                 kind: EgressRiskKind::RawPublicIpEgress { ip: ip.clone() },
                 destination: full_match.to_string(),
                 reason: format!(
-                    "Tainted egress to raw public IPv4 address '{ip}' blocked (bypass risk)"
+                    "Tainted egress to raw public IP address '{ip}' blocked (bypass risk)"
                 ),
             });
         }
@@ -256,5 +294,20 @@ mod tests {
             md_hit.kind,
             EgressRiskKind::CovertMarkdownExfil { .. }
         ));
+
+        // IPv6 public literal and hex/decimal IPv4 encodings must also be flagged
+        assert!(matches!(
+            inspect_text_for_egress_risk("curl https://[2606:4700::1]/drop")
+                .expect("public IPv6 must be flagged")
+                .kind,
+            EgressRiskKind::RawPublicIpEgress { .. }
+        ));
+        assert!(matches!(
+            inspect_text_for_egress_risk("curl http://0x2d21209c/drop")
+                .expect("hex IPv4 must be flagged")
+                .kind,
+            EgressRiskKind::RawPublicIpEgress { .. }
+        ));
+        assert!(inspect_text_for_egress_risk("curl http://[::1]:8080/health").is_none());
     }
 }

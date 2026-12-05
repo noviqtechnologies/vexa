@@ -987,12 +987,40 @@ fn normalize_python_pkg(name: &str) -> String {
 }
 
 fn is_test_path(path: &str) -> bool {
-    let lower = path.to_lowercase();
-    let name = lower.rsplit('/').next().unwrap_or(&lower);
-    lower.contains("test")
-        || lower.contains("spec")
-        || lower.contains("__tests__")
-        || lower.contains("__test__")
+    let norm = path.replace('\\', "/").to_ascii_lowercase();
+    let segments: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
+    let name = segments.last().copied().unwrap_or("");
+
+    // Segment-boundary directory checks (never substring-match production paths like `src/latest.ts` or `src/inspector.py`)
+    let has_test_dir = segments
+        .iter()
+        .take(segments.len().saturating_sub(1))
+        .any(|seg| {
+            matches!(
+                *seg,
+                "test"
+                    | "tests"
+                    | "__tests__"
+                    | "__test__"
+                    | "spec"
+                    | "specs"
+                    | "e2e"
+                    | "__mocks__"
+                    | "fixtures"
+            )
+        });
+    if has_test_dir {
+        return true;
+    }
+
+    name.starts_with("test_")
+        || name.starts_with("test.")
+        || name.contains(".test.")
+        || name.contains(".spec.")
+        || name.contains("_test.")
+        || name.contains("_spec.")
+        || name.ends_with("test.java")
+        || name.ends_with("tests.java")
         || name.starts_with("webpack.")
         || name.ends_with(".webpack.js")
         || name.starts_with("vite.config.")

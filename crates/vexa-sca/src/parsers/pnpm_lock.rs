@@ -587,20 +587,31 @@ impl PnpmLockParser {
 
         // Extract peer dependency annotations from underscore suffix (v5):
         // /react-dom/18.2.0_react@18.2.0 -> peers = [(react, 18.2.0)]
-        if let Some(under_idx) = key.find('_') {
-            // Only treat as peer suffix if the part after '_' looks like "name@ver"
-            let suffix = &key[under_idx + 1..];
-            if suffix.contains('@') {
-                for group in suffix.split('_') {
-                    if let Some(at_pos) = group.rfind('@') {
-                        let p_name = &group[..at_pos];
-                        let p_ver = &group[at_pos + 1..];
-                        if !p_name.is_empty() && !p_ver.is_empty() {
-                            peer_deps.push((p_name.to_string(), p_ver.to_string()));
+        // Guard: only treat `_` as a peer suffix if it appears AFTER the version separator
+        // (never split underscored package names like `my_pkg@1.0.0`).
+        let version_boundary = key
+            .rfind('/')
+            .or_else(|| {
+                let search = if key.starts_with('@') { 1 } else { 0 };
+                key[search..].find('@').map(|i| i + search)
+            })
+            .unwrap_or(key.len());
+        if version_boundary < key.len() {
+            if let Some(rel_under) = key[version_boundary..].find('_') {
+                let under_idx = version_boundary + rel_under;
+                let suffix = &key[under_idx + 1..];
+                if suffix.contains('@') {
+                    for group in suffix.split('_') {
+                        if let Some(at_pos) = group.rfind('@') {
+                            let p_name = &group[..at_pos];
+                            let p_ver = &group[at_pos + 1..];
+                            if !p_name.is_empty() && !p_ver.is_empty() {
+                                peer_deps.push((p_name.to_string(), p_ver.to_string()));
+                            }
                         }
                     }
+                    key = &key[..under_idx];
                 }
-                key = &key[..under_idx];
             }
         }
 

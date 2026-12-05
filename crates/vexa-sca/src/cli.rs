@@ -716,6 +716,14 @@ pub enum Commands {
         /// Allow major-version (potentially breaking) dependency upgrades and overrides
         #[arg(long, visible_alias = "major")]
         allow_breaking: bool,
+
+        /// Restrict remediation to a single package name (case-insensitive)
+        #[arg(long)]
+        package: Option<String>,
+
+        /// Pin a specific target version when used together with --package
+        #[arg(long, requires = "package")]
+        version: Option<String>,
     },
 
     /// Audit open source licenses and copyleft risks
@@ -1285,7 +1293,29 @@ pub async fn execute(command: Commands, cache_dir: Option<PathBuf>) {
             base,
             dry_run,
             allow_breaking,
+            package,
+            version,
         } => {
+            if let Some(ref pkg) = package {
+                if !is_safe_package_arg(pkg) {
+                    eprintln!(
+                        "{} Invalid --package value '{}': only alphanumeric, @, _, ., /, and - characters are allowed (no '..').",
+                        "Error:".red().bold(),
+                        pkg
+                    );
+                    exit(1);
+                }
+            }
+            if let Some(ref ver) = version {
+                if !is_safe_version_arg(ver) {
+                    eprintln!(
+                        "{} Invalid --version value '{}': only alphanumeric, ., _, +, and - characters are allowed.",
+                        "Error:".red().bold(),
+                        ver
+                    );
+                    exit(1);
+                }
+            }
             println!(
                 "Analyzing project at {} for fixable vulnerabilities...",
                 path.display()
@@ -1306,16 +1336,28 @@ pub async fn execute(command: Commands, cache_dir: Option<PathBuf>) {
             let mut filtered_remediations = Vec::new();
             let mut skipped_breaking = 0usize;
             for rem in &output.remediations {
-                let is_major = rem.action_type == "UPGRADE_DIRECT_MAJOR"
-                    || rem.target_version.as_deref().is_some_and(|tv| {
-                        crate::core::semver_utils::classify_semver_change(&rem.current_version, tv)
-                            .1
+                if let Some(ref target_pkg) = package {
+                    if !rem.package.eq_ignore_ascii_case(target_pkg.trim()) {
+                        continue;
+                    }
+                }
+                let mut candidate = rem.clone();
+                if let Some(ref target_ver) = version {
+                    candidate.target_version = Some(target_ver.trim().to_string());
+                }
+                let is_major = candidate.action_type == "UPGRADE_DIRECT_MAJOR"
+                    || candidate.target_version.as_deref().is_some_and(|tv| {
+                        crate::core::semver_utils::classify_semver_change(
+                            &candidate.current_version,
+                            tv,
+                        )
+                        .1
                     });
                 if is_major && !allow_breaking {
                     skipped_breaking += 1;
                     continue;
                 }
-                filtered_remediations.push(rem.clone());
+                filtered_remediations.push(candidate);
             }
 
             if skipped_breaking > 0 {
@@ -1328,7 +1370,14 @@ pub async fn execute(command: Commands, cache_dir: Option<PathBuf>) {
             }
 
             if filtered_remediations.is_empty() {
-                println!("No non-breaking fixes available. Re-run with --allow-breaking to apply major upgrades.");
+                if let Some(ref target_pkg) = package {
+                    println!(
+                        "No matching non-breaking remediation found for package '{}'.",
+                        target_pkg
+                    );
+                } else {
+                    println!("No non-breaking fixes available. Re-run with --allow-breaking to apply major upgrades.");
+                }
                 return;
             }
 
@@ -3975,5 +4024,81 @@ ignore:
                 }
             }
         },
+    }
+}
+
+/// Validates a `--package` CLI argument against path traversal and shell metacharacters.
+fn is_safe_package_arg(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 214 || trimmed.contains("..") {
+        return false;
+    }
+    trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '@' | '_' | '.' | '/' | '-'))
+}
+
+/// Validates a `--version` CLI argument against shell metacharacters and path separators.
+fn is_safe_version_arg(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 || trimmed.contains("..") {
+        return false;
+    }
+    trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
+}
+
+#[cfg(test)]
+mod fix_cli_tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn fix_accepts_package_and_version_flags() {
+        let cli = Cli::try_parse_from([
+            "vexa-sca",
+            "fix",
+            ".",
+            "--package",
+            "axios",
+            "--version",
+            "1.20.0",
+            "--dry-run",
+        ])
+        .expect("fix with --package and --version should parse");
+        match cli.command {
+            Commands::Fix {
+                package,
+                version,
+                dry_run,
+                ..
+            } => {
+                assert_eq!(package.as_deref(), Some("axios"));
+                assert_eq!(version.as_deref(), Some("1.20.0"));
+                assert!(dry_run);
+            }
+            _ => panic!("expected Commands::Fix"),
+        }
+    }
+
+    #[test]
+    fn fix_rejects_version_without_package() {
+        let parsed = Cli::try_parse_from(["vexa-sca", "fix", "--version", "1.20.0"]);
+        assert!(parsed.is_err(), "--version must require --package");
+    }
+
+    #[test]
+    fn arg_validators_block_injection_and_traversal() {
+        assert!(is_safe_package_arg("axios"));
+        assert!(is_safe_package_arg("@babel/core"));
+        assert!(!is_safe_package_arg("axios; rm -rf /"));
+        assert!(!is_safe_package_arg("../etc/passwd"));
+        assert!(!is_safe_package_arg(""));
+
+        assert!(is_safe_version_arg("1.20.0"));
+        assert!(is_safe_version_arg("2.13.0+cu121"));
+        assert!(!is_safe_version_arg("1.0.0 && whoami"));
+        assert!(!is_safe_version_arg("1.0/../../x"));
     }
 }

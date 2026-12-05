@@ -736,7 +736,7 @@ impl<'a> PySastVisitor<'a> {
                 "requests.get(..., verify=False)",
                 "Enable TLS certificate verification (verify=True) or provide a trusted CA bundle path.",
             );
-            return;
+            // Do not return early: the same call may also exhibit SSRF (VEXA-SAST-009).
         }
         if joined == "ssl._create_unverified_context" {
             self.add_finding(

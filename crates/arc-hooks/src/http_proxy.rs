@@ -550,13 +550,20 @@ fn validate_origin_header(
     }
 
     if bound_is_loopback {
-        let is_local_origin = origin.starts_with("http://localhost")
-            || origin.starts_with("https://localhost")
-            || origin.starts_with("http://127.0.0.1")
-            || origin.starts_with("https://127.0.0.1")
-            || origin.starts_with("http://[::1]")
-            || origin.starts_with("https://[::1]");
-        if is_local_origin {
+        // Strictly parse origin scheme + authority so suffix domains like
+        // `http://localhost.attacker.example` are rejected.
+        let authority = origin
+            .strip_prefix("http://")
+            .or_else(|| origin.strip_prefix("https://"))
+            .map(|rest| rest.split('/').next().unwrap_or(""));
+        let origin_host = authority.map(|auth| {
+            if let Some(bracketed) = auth.strip_prefix('[') {
+                bracketed.split(']').next().unwrap_or("")
+            } else {
+                auth.split(':').next().unwrap_or("")
+            }
+        });
+        if matches!(origin_host, Some("localhost" | "127.0.0.1" | "::1")) {
             return Ok(());
         }
     }
@@ -972,10 +979,14 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
     }
 
     let resp_bytes = upstream_resp.bytes().await.unwrap_or_default();
-    let final_body = if content_type
-        .to_ascii_lowercase()
-        .contains("application/json")
-    {
+    let ct_lower = content_type.to_ascii_lowercase();
+    let looks_json = ct_lower.contains("application/json")
+        || ct_lower.contains("+json")
+        || std::str::from_utf8(&resp_bytes)
+            .ok()
+            .map(|s| s.trim_start())
+            .is_some_and(|s| s.starts_with('{') || s.starts_with('['));
+    let final_body = if looks_json {
         if let Ok(resp_str) = std::str::from_utf8(&resp_bytes) {
             let mut guard = broker.lock().await;
             match guard.handle_server_message(resp_str) {
@@ -1562,5 +1573,24 @@ mod tests {
             .unwrap_err();
         writer2.await.unwrap();
         assert!(err.contains("ambiguous HTTP framing"), "err={err}");
+    }
+
+    #[test]
+    fn origin_validation_rejects_localhost_prefix_spoofing() {
+        let cfg = HttpProxyConfig::default();
+        let mut spoofed = HashMap::new();
+        spoofed.insert(
+            "origin".to_string(),
+            "http://localhost.attacker.example".to_string(),
+        );
+        assert!(validate_origin_header(&spoofed, &cfg, true).is_err());
+
+        let mut valid = HashMap::new();
+        valid.insert("origin".to_string(), "http://localhost:3000".to_string());
+        assert!(validate_origin_header(&valid, &cfg, true).is_ok());
+
+        let mut valid_v6 = HashMap::new();
+        valid_v6.insert("origin".to_string(), "https://[::1]:8443".to_string());
+        assert!(validate_origin_header(&valid_v6, &cfg, true).is_ok());
     }
 }

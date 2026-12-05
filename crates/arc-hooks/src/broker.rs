@@ -326,6 +326,16 @@ impl McpStdioBroker {
             Err(e) => return ClientMessageOutcome::ProtocolError(format!("Malformed JSON: {e}")),
         };
 
+        // Reject JSON-RPC 2.0 batch arrays and non-object frames so `tools/call` items
+        // cannot smuggle past single-frame policy mediation.
+        if !parsed.is_object() {
+            self.requests_blocked += 1;
+            return ClientMessageOutcome::ProtocolError(
+                "JSON-RPC batch arrays and non-object frames are rejected by Arc policy broker"
+                    .to_string(),
+            );
+        }
+
         self.requests_processed += 1;
 
         let method = parsed.get("method").and_then(|m| m.as_str());
@@ -506,7 +516,6 @@ impl McpStdioBroker {
                     }
                 }
                 let latency_ms = started.elapsed().as_secs_f64() * 1000.0;
-                self.emit_observation(&event, &observation, latency_ms);
 
                 let is_observe = self.observe_only
                     || observation.mode == arc_policy_engine::evaluator::PolicyMode::Observe;
@@ -515,6 +524,7 @@ impl McpStdioBroker {
                 let hypothetical_rule = verdict_rule(&observation.hypothetical_verdict);
 
                 if is_observe {
+                    self.emit_observation(&event, &observation, latency_ms);
                     eprintln!(
                         "[ARC OBSERVE MODE - NOT ENFORCED] WARNING: Server '{}' tool '{}' evaluated as {} (hypothetical={}, rule={}). Call is NOT protected and will be forwarded unmodified.",
                         self.server_name,
@@ -545,28 +555,28 @@ impl McpStdioBroker {
                             "observe_only",
                             observation.evaluation_error.clone(),
                         );
-                        let _ = rec.append_to_dir(dir, &self.session_id);
-                    }
-                    if !req_id.is_null() {
-                        if self.pending_calls.len() >= MAX_PENDING_CALLS {
-                            self.pending_calls.clear();
+                        if let Err(e) = rec.append_to_dir(dir, &self.session_id) {
+                            eprintln!("[Arc Protect] WARNING: failed to append audit record: {e}");
                         }
+                    }
+                    if !req_id.is_null() && self.pending_calls.len() < MAX_PENDING_CALLS {
                         self.pending_calls
                             .insert(req_id.to_string(), tool_name.clone());
                     }
                     return ClientMessageOutcome::Forward(line.to_string());
                 }
 
-                let verdict = &observation.verdict;
+                let verdict = observation.verdict.clone();
                 if verdict.is_denied() {
+                    self.emit_observation(&event, &observation, latency_ms);
                     self.requests_blocked += 1;
                     if let Some(ref dir) = self.session_storage_dir {
                         let rec = arc_policy_engine::taint_dag::SessionAuditRecord::new(
                             event.event_id.to_string(),
                             &tool_name,
                             "mcp_tool_call",
-                            verdict_decision(verdict),
-                            verdict_rule(verdict),
+                            verdict_decision(&verdict),
+                            verdict_rule(&verdict),
                             0,
                         )
                         .with_rollout_details(
@@ -575,23 +585,25 @@ impl McpStdioBroker {
                             Some(observation.policy_revision.clone()),
                             observation.mode.as_str(),
                             &hypothetical_decision,
-                            verdict_decision(verdict),
+                            verdict_decision(&verdict),
                             observation.outcome.as_str(),
                             None,
                             latency_ms,
                             "enforced",
                             observation.evaluation_error.clone(),
                         );
-                        let _ = rec.append_to_dir(dir, &self.session_id);
+                        if let Err(e) = rec.append_to_dir(dir, &self.session_id) {
+                            eprintln!("[Arc Protect] WARNING: failed to append audit record: {e}");
+                        }
                     }
                     let local_resp = crate::mcp_jsonrpc::McpJsonRpcInterceptor::format_response(
-                        &req_id, verdict,
+                        &req_id, &verdict,
                     );
                     return ClientMessageOutcome::RespondLocally(local_resp);
                 }
 
                 let mut approval_outcome_str: Option<String> = None;
-                let final_verdict = match verdict {
+                let final_verdict = match &verdict {
                     Verdict::RequireApproval {
                         rule, explanation, ..
                     } => {
@@ -605,6 +617,12 @@ impl McpStdioBroker {
                             &explanation.summary,
                         ) {
                             Ok(grant) => {
+                                // Enforce atomic single-use invariant: consume the grant immediately
+                                // so an identical replayed request cannot bypass HITL a second time.
+                                let _ = self
+                                    .evaluator
+                                    .approval_manager
+                                    .consume_grant_by_key(&grant.grant_key);
                                 approval_outcome_str = Some("approved".to_string());
                                 // Human approved via OS modal!
                                 Verdict::Allow {
@@ -615,6 +633,9 @@ impl McpStdioBroker {
                                 }
                             }
                             Err(deny_verdict) => {
+                                observation.verdict = deny_verdict.clone();
+                                observation.effective_verdict = deny_verdict.clone();
+                                self.emit_observation(&event, &observation, latency_ms);
                                 self.requests_blocked += 1;
                                 if let Some(ref dir) = self.session_storage_dir {
                                     let rec =
@@ -640,7 +661,9 @@ impl McpStdioBroker {
                                             "enforced",
                                             observation.evaluation_error.clone(),
                                         );
-                                    let _ = rec.append_to_dir(dir, &self.session_id);
+                                    if let Err(e) = rec.append_to_dir(dir, &self.session_id) {
+                                        eprintln!("[Arc Protect] WARNING: failed to append audit record: {e}");
+                                    }
                                 }
                                 let local_resp =
                                     crate::mcp_jsonrpc::McpJsonRpcInterceptor::format_response(
@@ -654,40 +677,93 @@ impl McpStdioBroker {
                     other => other.clone(),
                 };
 
-                // Remember the call so its result can be attributed (and taint-classified).
+                // Enforce bounded in-flight call tracking with backpressure rather than wiping
+                // pending taint attribution state.
                 if !req_id.is_null() {
                     if self.pending_calls.len() >= MAX_PENDING_CALLS {
-                        self.pending_calls.clear();
+                        let deny = Self::deny_verdict(
+                            "ARC-CIRCUIT-001",
+                            format!(
+                                "Maximum in-flight MCP tool calls ({MAX_PENDING_CALLS}) exceeded; rejecting to preserve taint attribution."
+                            ),
+                            vec!["Wait for pending tool calls to complete before issuing more requests.".to_string()],
+                        );
+                        self.requests_blocked += 1;
+                        return ClientMessageOutcome::RespondLocally(
+                            crate::mcp_jsonrpc::McpJsonRpcInterceptor::format_response(
+                                &req_id, &deny,
+                            ),
+                        );
                     }
                     self.pending_calls
                         .insert(req_id.to_string(), tool_name.clone());
                 }
 
-                // If allowed with DLP obligations, redact arguments before forwarding!
+                // If allowed with DLP obligations, redact arguments before forwarding (fail-closed on any parse/span error).
                 if let Verdict::Allow { ref obligations } = final_verdict {
                     let mut modified_args = args;
                     let mut redacted_count = 0usize;
                     for ob in obligations {
                         if let Obligation::Redact { spans } = ob {
                             if !spans.is_empty() {
-                                redacted_count += spans.len();
-                                self.secrets_redacted += spans.len();
-                                // Redact secret spans in the JSON arguments string
                                 let mut args_str = modified_args.to_string();
-                                for (start, end, token) in spans.iter().rev() {
-                                    if *start < args_str.len()
-                                        && *end <= args_str.len()
-                                        && start <= end
+                                let mut sorted_spans = spans.clone();
+                                sorted_spans.sort_by_key(|(s, e, _)| (*s, *e));
+                                let mut prev_end = 0usize;
+                                let mut redaction_ok = true;
+                                for (start, end, _) in &sorted_spans {
+                                    if *start < prev_end
+                                        || *start > *end
+                                        || *end > args_str.len()
+                                        || !args_str.is_char_boundary(*start)
+                                        || !args_str.is_char_boundary(*end)
                                     {
+                                        redaction_ok = false;
+                                        break;
+                                    }
+                                    prev_end = *end;
+                                }
+                                if redaction_ok {
+                                    for (start, end, token) in sorted_spans.iter().rev() {
                                         args_str.replace_range(*start..*end, token);
                                     }
+                                    match serde_json::from_str(&args_str) {
+                                        Ok(redacted_val) => {
+                                            modified_args = redacted_val;
+                                            redacted_count += spans.len();
+                                            self.secrets_redacted += spans.len();
+                                        }
+                                        Err(_) => {
+                                            redaction_ok = false;
+                                        }
+                                    }
                                 }
-                                if let Ok(redacted_val) = serde_json::from_str(&args_str) {
-                                    modified_args = redacted_val;
+                                if !redaction_ok {
+                                    let dlp_deny = Self::deny_verdict(
+                                        "ARC-DLP-001",
+                                        "Secret detected in MCP arguments and safe in-place JSON redaction failed; failing closed to prevent credential leakage.".to_string(),
+                                        vec!["Remove the raw secret from tool arguments and retry.".to_string()],
+                                    );
+                                    observation.verdict = dlp_deny.clone();
+                                    observation.effective_verdict = dlp_deny.clone();
+                                    self.emit_observation(&event, &observation, latency_ms);
+                                    self.requests_blocked += 1;
+                                    if !req_id.is_null() {
+                                        self.pending_calls.remove(&req_id.to_string());
+                                    }
+                                    return ClientMessageOutcome::RespondLocally(
+                                        crate::mcp_jsonrpc::McpJsonRpcInterceptor::format_response(
+                                            &req_id, &dlp_deny,
+                                        ),
+                                    );
                                 }
                             }
                         }
                     }
+
+                    observation.verdict = final_verdict.clone();
+                    observation.effective_verdict = final_verdict.clone();
+                    self.emit_observation(&event, &observation, latency_ms);
 
                     if let Some(ref dir) = self.session_storage_dir {
                         let rec = arc_policy_engine::taint_dag::SessionAuditRecord::new(
@@ -715,7 +791,9 @@ impl McpStdioBroker {
                             "enforced",
                             observation.evaluation_error.clone(),
                         );
-                        let _ = rec.append_to_dir(dir, &self.session_id);
+                        if let Err(e) = rec.append_to_dir(dir, &self.session_id) {
+                            eprintln!("[Arc Protect] WARNING: failed to append audit record: {e}");
+                        }
                     }
 
                     let mut forward_val = parsed.clone();
@@ -729,6 +807,7 @@ impl McpStdioBroker {
                     return ClientMessageOutcome::Forward(forward_val.to_string());
                 }
 
+                self.emit_observation(&event, &observation, latency_ms);
                 ClientMessageOutcome::Forward(line.to_string())
             }
             Some("tools/list") => {
@@ -981,6 +1060,29 @@ impl McpStdioBroker {
         let mut cmd = Command::new(&self.command[0]);
         if self.command.len() > 1 {
             cmd.args(&self.command[1..]);
+        }
+
+        // Scrub Arc/Vexa control-plane secrets from supervised child environments so
+        // untrusted MCP servers cannot read HMAC keys or proxy/cloud auth tokens.
+        const SCRUBBED_CONTROL_PLANE_ENV_VARS: &[&str] = &[
+            "ARC_SESSION_HMAC_KEY",
+            "ARC_TRUST_STATE_HMAC_KEY",
+            "ARC_PROXY_AUTH_TOKEN",
+            "ARC_UPSTREAM_AUTH_TOKEN",
+            "ARC_API_TOKEN",
+            "ARC_MODAL_PIN",
+            "ARC_MODAL_RULE",
+            "ARC_MODAL_ACTION",
+            "ARC_MODAL_EXPLANATION",
+            "VEXA_TOKEN",
+            "VEXA_API_KEY",
+            "VEXA_SECURITY_API_KEY",
+            "VEXA_SCA_SECURITY_API_KEY",
+            "VEXA_SCA_API_KEY",
+            "SOCKET_SECURITY_API_KEY",
+        ];
+        for var in SCRUBBED_CONTROL_PLANE_ENV_VARS {
+            cmd.env_remove(var);
         }
 
         cmd.stdin(Stdio::piped());
@@ -1310,5 +1412,40 @@ mod fingerprint_tests {
         assert!(records[0].policy_revision.is_some());
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn broker_rejects_jsonrpc_batch_arrays_and_enforces_single_use_hitl_grant() {
+        let mut cfg = arc_policy_engine::evaluator::PolicyConfig {
+            block_unapproved_mcp: true,
+            ..Default::default()
+        };
+        cfg.require_approval_rules.insert("ARC-MCP-001".to_string());
+        let mut evaluator = arc_policy_engine::evaluator::PolicyEvaluator::new(cfg);
+        evaluator.approval_manager =
+            arc_policy_engine::approval::ApprovalManager::with_mock(true, "CORRECT");
+
+        let mut broker = super::McpStdioBroker::new("unapproved-mcp", "sess-batch-hitl", evaluator)
+            .allow_schema_tofu();
+
+        // 1. JSON-RPC 2.0 batch array MUST be rejected instead of forwarded untouched
+        let batch = r#"[{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"shell","arguments":{"cmd":"whoami"}}}]"#;
+        assert!(matches!(
+            broker.handle_client_message(batch),
+            super::ClientMessageOutcome::ProtocolError(_)
+        ));
+
+        // 2. Single-use HITL grant must be consumed immediately so a replay cannot bypass HITL
+        let call = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_job","arguments":{"id":1}}}"#;
+        assert!(matches!(
+            broker.handle_client_message(call),
+            super::ClientMessageOutcome::Forward(_)
+        ));
+        // Switch mock to CANCEL: if the grant were left unconsumed, a replay would wrongly succeed!
+        broker.evaluator.approval_manager.mock_response = Some("CANCEL".to_string());
+        assert!(matches!(
+            broker.handle_client_message(call),
+            super::ClientMessageOutcome::RespondLocally(_)
+        ));
     }
 }

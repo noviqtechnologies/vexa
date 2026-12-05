@@ -127,7 +127,11 @@ impl PackageLockParser {
             };
 
             let (name, version) = if let Some(stripped) = raw_version.strip_prefix("npm:") {
-                if let Some(at_pos) = stripped[1..].find('@').map(|i| i + 1) {
+                if let Some(at_pos) = stripped
+                    .get(1..)
+                    .and_then(|rest| rest.find('@'))
+                    .map(|i| i + 1)
+                {
                     (
                         stripped[..at_pos].to_string(),
                         stripped[at_pos + 1..].to_string(),

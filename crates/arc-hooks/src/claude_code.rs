@@ -232,6 +232,11 @@ impl HostAdapter for ClaudeCodeAdapter {
                         new_content: content,
                     }
                 }
+                "Task" | "Agent" | "Subagent" => Action::McpToolCall {
+                    server: server_identity("claude-builtin".to_string()),
+                    tool: tool_name.to_string(),
+                    arguments: input,
+                },
                 // Built-in network fetch is an egress channel; model it as a `curl` surrogate so the
                 // shared egress classifier applies without subjecting built-ins to MCP allow-lists.
                 "WebFetch" => {
@@ -615,6 +620,15 @@ mod tests {
     fn unmediated_builtin_tools_produce_no_events() {
         let e = decode(serde_json::json!({"tool_name":"TodoWrite","tool_input":{}}));
         assert!(e.is_empty());
+
+        // Task (recursive sub-agent spawner) MUST be mediated so ARC-CIRCUIT-001 applies
+        let task =
+            decode(serde_json::json!({"tool_name":"Task","tool_input":{"prompt":"recurse"}}));
+        assert_eq!(task.len(), 1);
+        assert!(matches!(
+            &task[0].action,
+            Action::McpToolCall { tool, .. } if tool == "Task"
+        ));
     }
 
     #[test]

@@ -355,6 +355,11 @@ pub fn format_sarif_report(
                         "rules": rules
                     }
                 },
+                "originalUriBaseIds": {
+                    "%SRCROOT%": {
+                        "uri": "file:///"
+                    }
+                },
                 "results": results
             }
         ]

@@ -1411,22 +1411,22 @@ fn test_complete_path_latency_benchmark() {
     let iterations = 200;
     let mut durations: Vec<std::time::Duration> = Vec::with_capacity(iterations);
 
-    let test_payload = serde_json::json!({
-        "jsonrpc": "2.0",
-        "id": "bench-iter",
-        "method": "tools/call",
-        "params": {
-            "name": "read_and_process",
-            "arguments": {
-                "file": "data.json",
-                "key": "AKIAIOSFODNN7EXAMPLE",
-                "payload": "Benchmarking complete path across adapter and engine".repeat(20)
-            }
-        }
-    })
-    .to_string();
-
     for i in 0..iterations {
+        let test_payload = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": format!("bench-iter-{i}"),
+            "method": "tools/call",
+            "params": {
+                "name": "read_and_process",
+                "arguments": {
+                    "iter": i,
+                    "file": "data.json",
+                    "key": "AKIAIOSFODNN7EXAMPLE",
+                    "payload": "Benchmarking complete path across adapter and engine".repeat(20)
+                }
+            }
+        })
+        .to_string();
         let start = std::time::Instant::now();
         let outcome = broker.handle_client_message(&test_payload);
         let elapsed = start.elapsed();

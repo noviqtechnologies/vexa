@@ -293,21 +293,12 @@ impl SessionTaintDag {
 
         let safe_name = Self::safe_file_name(&self.session_id);
         let target_path = dir.join(format!("{safe_name}.json"));
-        let temp_path = dir.join(format!("{safe_name}.tmp.{}", uuid::Uuid::now_v7()));
 
         let mut to_save = self.clone();
         to_save.integrity_hash = Some(to_save.compute_integrity_hash());
         let json = serde_json::to_string_pretty(&to_save).map_err(std::io::Error::other)?;
-        std::fs::write(&temp_path, json.as_bytes())?;
-
-        #[cfg(windows)]
-        {
-            if target_path.exists() {
-                let _ = std::fs::remove_file(&target_path);
-            }
-        }
-
-        std::fs::rename(&temp_path, &target_path)?;
+        crate::trust_store::atomic_write_bytes(&target_path, json.as_bytes())
+            .map_err(std::io::Error::other)?;
         Ok(target_path)
     }
 
@@ -684,26 +675,25 @@ impl SessionTaintDag {
         }
 
         // Granular isolation check (FR-TAINT-005):
-        // Benign local commands that do not exfiltrate context are isolated from blanket session taint.
-        // The exemption never applies to compound commands (`git status; curl ...`, `pytest | nc ...`).
+        // Strictly read-only local git inspection commands (without `-c` config overrides or
+        // compound shell operators) are isolated from blanket session taint. Arbitrary code-executing
+        // runners (`cargo test`, `npm test`, `pytest`) are NOT exempted from tainted sessions.
         if let Some(tgt) = target {
             let lower = tgt.trim().to_lowercase();
             let is_compound = lower
                 .chars()
                 .any(|c| matches!(c, ';' | '&' | '|' | '`' | '$' | '>' | '<' | '\n' | '\r'));
+            let has_git_config_override = lower.contains(" -c ")
+                || lower.contains(" --config")
+                || lower.contains(" --exec-path");
             if !is_compound
+                && !has_git_config_override
                 && (lower == "git status"
                     || lower.starts_with("git status ")
                     || lower == "git diff"
                     || lower.starts_with("git diff ")
                     || lower == "git log"
-                    || lower.starts_with("git log ")
-                    || lower == "cargo test"
-                    || lower.starts_with("cargo test ")
-                    || lower == "npm test"
-                    || lower.starts_with("npm test ")
-                    || lower == "pytest"
-                    || lower.starts_with("pytest "))
+                    || lower.starts_with("git log "))
             {
                 return None;
             }
@@ -730,8 +720,16 @@ impl TaintTracker {
         }
     }
 
+    fn read_sessions(&self) -> std::sync::RwLockReadGuard<'_, HashMap<String, SessionTaintDag>> {
+        self.sessions.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn write_sessions(&self) -> std::sync::RwLockWriteGuard<'_, HashMap<String, SessionTaintDag>> {
+        self.sessions.write().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn get_or_create(&self, session_id: &str) -> SessionTaintDag {
-        let mut guard = self.sessions.write().unwrap();
+        let mut guard = self.write_sessions();
         guard
             .entry(session_id.to_string())
             .or_insert_with(|| SessionTaintDag::new(session_id))
@@ -739,16 +737,14 @@ impl TaintTracker {
     }
 
     pub fn current_taints(&self, session_id: &str) -> Taint {
-        self.sessions
-            .read()
-            .unwrap()
+        self.read_sessions()
             .get(session_id)
             .map(|session| session.current_taints)
             .unwrap_or_default()
     }
 
     pub fn update_session_schemas(&self, session_id: &str, schemas: HashMap<String, [u8; 32]>) {
-        let mut guard = self.sessions.write().unwrap();
+        let mut guard = self.write_sessions();
         if let Some(dag) = guard.get_mut(session_id) {
             dag.known_schemas = schemas;
         }
@@ -757,7 +753,7 @@ impl TaintTracker {
     pub fn record_action_and_update_taints(&self, session_id: &str, action: &Action) -> Taint {
         let (taint, origin) = Self::classify_action_taints(action);
         if !taint.is_empty() {
-            let mut guard = self.sessions.write().unwrap();
+            let mut guard = self.write_sessions();
             let session = guard
                 .entry(session_id.to_string())
                 .or_insert_with(|| SessionTaintDag::new(session_id));
@@ -768,7 +764,7 @@ impl TaintTracker {
 
     pub fn record_event_and_update_taints(&self, event: &ActionEvent) -> Taint {
         let (taint, origin) = Self::classify_event_taints(event);
-        let mut guard = self.sessions.write().unwrap();
+        let mut guard = self.write_sessions();
         let session = guard
             .entry(event.host_session_id.clone())
             .or_insert_with(|| SessionTaintDag::new(&event.host_session_id));
@@ -797,7 +793,7 @@ impl TaintTracker {
 
     pub fn check_trifecta(&self, session_id: &str, action: &Action) -> Option<Explanation> {
         let sink = Self::classify_sink(action);
-        let guard = self.sessions.read().unwrap();
+        let guard = self.read_sessions();
         if let Some(session) = guard.get(session_id) {
             session.check_lethal_trifecta(sink)
         } else {
@@ -807,7 +803,7 @@ impl TaintTracker {
 
     pub fn check_event_trifecta(&self, event: &ActionEvent) -> Option<Explanation> {
         let sink = Self::classify_event_sink(event);
-        let guard = self.sessions.read().unwrap();
+        let guard = self.read_sessions();
         if let Some(session) = guard.get(&event.host_session_id) {
             session.check_lethal_trifecta(sink)
         } else {
@@ -821,7 +817,7 @@ impl TaintTracker {
         target: Option<&str>,
     ) -> Option<Explanation> {
         let sink = Self::classify_event_sink(event);
-        let guard = self.sessions.read().unwrap();
+        let guard = self.read_sessions();
         if let Some(session) = guard.get(&event.host_session_id) {
             session.check_field_level_lethal_trifecta(target, sink)
         } else {
@@ -835,7 +831,7 @@ impl TaintTracker {
         session_id: &str,
     ) -> std::io::Result<Option<SessionTaintDag>> {
         if let Some(dag) = SessionTaintDag::load_from_dir(dir, session_id)? {
-            let mut guard = self.sessions.write().unwrap();
+            let mut guard = self.write_sessions();
             guard.insert(session_id.to_string(), dag.clone());
             Ok(Some(dag))
         } else {
@@ -850,7 +846,7 @@ impl TaintTracker {
 
     pub fn clear_session(&self, dir: Option<&Path>, session_id: &str) -> std::io::Result<bool> {
         {
-            let mut guard = self.sessions.write().unwrap();
+            let mut guard = self.write_sessions();
             guard.remove(session_id);
         }
         if let Some(d) = dir {
@@ -1103,10 +1099,18 @@ impl TaintTracker {
     }
 }
 
+/// Resolves symlinks and relative segments when the path exists on disk so a symlink
+/// named `.env.example` or `README.md` pointing to `.env` or `~/.ssh/id_rsa` cannot evade
+/// sensitive-path classification or taint tracking.
+fn resolve_effective_path(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// Returns true when `path` is a non-secret environment template/example file
 /// (e.g. `.env.example`, `.env.sample`, `.env.template`, `.env.dist`, `.env.defaults`).
 pub fn is_env_template_path(path: &Path) -> bool {
-    let normalized = path.to_string_lossy().to_lowercase().replace('\\', "/");
+    let resolved = resolve_effective_path(path);
+    let normalized = resolved.to_string_lossy().to_lowercase().replace('\\', "/");
     let file_name = normalized.rsplit('/').next().unwrap_or(&normalized);
     if !file_name.starts_with(".env") {
         return false;
@@ -1128,7 +1132,8 @@ pub fn is_env_template_path(path: &Path) -> bool {
 
 /// Returns true for standard public repository documentation/metadata files that carry no private data.
 pub fn is_benign_public_doc_path(path: &Path) -> bool {
-    let normalized = path.to_string_lossy().to_lowercase().replace('\\', "/");
+    let resolved = resolve_effective_path(path);
+    let normalized = resolved.to_string_lossy().to_lowercase().replace('\\', "/");
     let file_name = normalized.rsplit('/').next().unwrap_or(&normalized);
     matches!(
         file_name,
@@ -1147,10 +1152,11 @@ pub fn is_benign_public_doc_path(path: &Path) -> bool {
 /// Returns true when `path` points to a high-sensitivity credential, key, or secret file
 /// across Windows, macOS, and Linux (excluding `.env.example`-style templates).
 pub fn is_sensitive_secret_path(path: &Path) -> bool {
-    if is_env_template_path(path) {
+    let resolved = resolve_effective_path(path);
+    if is_env_template_path(&resolved) {
         return false;
     }
-    let normalized = path.to_string_lossy().to_lowercase().replace('\\', "/");
+    let normalized = resolved.to_string_lossy().to_lowercase().replace('\\', "/");
     let file_name = normalized.rsplit('/').next().unwrap_or(&normalized);
 
     let is_env_file = file_name == ".env" || file_name.starts_with(".env.");
@@ -1249,7 +1255,49 @@ pub fn classify_destructive_shell_command(command: &str) -> Option<&'static str>
         .flat_map(|s| s.split("&&"))
         .flat_map(|s| s.split("||"))
     {
-        let seg_tokens = shell_tokens(segment);
+        let raw_tokens = shell_tokens(segment);
+        // Strip leading wrapper prefixes (`env`, `sudo`, `command`, `nohup`, `time`, `xargs`,
+        // `sh -c`, `bash -c`, `zsh -c`, `cmd /c`, `pwsh -c`, `powershell -c`) so wrappers cannot
+        // shift `seg_tokens.first()` and bypass ARC-CMD-001.
+        let mut idx = 0usize;
+        while idx < raw_tokens.len() {
+            let tok = raw_tokens[idx].as_str();
+            if matches!(
+                tok,
+                "env" | "sudo" | "command" | "nohup" | "time" | "xargs" | "exec"
+            ) {
+                idx += 1;
+                while idx < raw_tokens.len() && raw_tokens[idx].starts_with('-') {
+                    idx += 1;
+                }
+                continue;
+            }
+            if matches!(
+                tok,
+                "sh" | "bash" | "zsh" | "dash" | "ksh" | "cmd" | "pwsh" | "powershell"
+            ) {
+                let mut next = idx + 1;
+                let mut saw_exec_flag = false;
+                while next < raw_tokens.len() {
+                    let f = raw_tokens[next].as_str();
+                    if matches!(f, "-c" | "/c" | "-command" | "-lc") {
+                        saw_exec_flag = true;
+                        next += 1;
+                        break;
+                    } else if f.starts_with('-') || f.starts_with('/') {
+                        next += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if saw_exec_flag && next < raw_tokens.len() {
+                    idx = next;
+                    continue;
+                }
+            }
+            break;
+        }
+        let seg_tokens = &raw_tokens[idx..];
         let Some(first) = seg_tokens.first().map(String::as_str) else {
             continue;
         };
@@ -1642,6 +1690,12 @@ pub struct SessionAuditRecord {
     pub coverage_state: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evaluation_error: Option<String>,
+    /// Previous record's HMAC digest (`"GENESIS"` for the first entry) forming a tamper-evident hash chain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prev_hash: Option<String>,
+    /// Keyed HMAC-SHA256 authentication tag over this record and `prev_hash`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_hmac: Option<String>,
 }
 
 impl SessionAuditRecord {
@@ -1674,6 +1728,8 @@ impl SessionAuditRecord {
             latency_ms: None,
             coverage_state: None,
             evaluation_error: None,
+            prev_hash: None,
+            record_hmac: None,
         }
     }
 
@@ -1706,7 +1762,59 @@ impl SessionAuditRecord {
         self
     }
 
-    /// Appends this audit record as a single JSON line to <storage_dir>/<safe_session_id>.audit.jsonl
+    /// Computes a keyed HMAC-SHA256 digest over this audit record chained to `prev_hash`.
+    pub fn compute_record_hmac(&self, prev_hash: &str) -> String {
+        let key_bytes = SessionTaintDag::resolve_session_hmac_key();
+        let hmac_key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &key_bytes);
+        let mut ctx = ring::hmac::Context::with_key(&hmac_key);
+        ctx.update(b"VEXA-ARC-AUDIT-CHAIN-V1\0");
+        ctx.update(prev_hash.as_bytes());
+        ctx.update(&self.timestamp.to_le_bytes());
+        ctx.update(self.event_id.as_bytes());
+        ctx.update(self.tool.as_bytes());
+        ctx.update(self.action_kind.as_bytes());
+        ctx.update(self.verdict.as_bytes());
+        if let Some(ref r) = self.rule_id {
+            ctx.update(r.as_bytes());
+        }
+        ctx.update(&(self.redactions as u64).to_le_bytes());
+        hex::encode(ctx.sign().as_ref())
+    }
+
+    /// Verifies the cryptographic hash chain and keyed HMACs across a sequence of audit records.
+    pub fn verify_chain(records: &[SessionAuditRecord]) -> bool {
+        let mut expected_prev = "GENESIS".to_string();
+        for rec in records {
+            let Some(ref prev) = rec.prev_hash else {
+                return false;
+            };
+            let Some(ref mac) = rec.record_hmac else {
+                return false;
+            };
+            if prev != &expected_prev {
+                return false;
+            }
+            let computed = rec.compute_record_hmac(prev);
+            let (Ok(a), Ok(b)) = (hex::decode(mac.trim()), hex::decode(&computed)) else {
+                return false;
+            };
+            if a.len() != b.len() {
+                return false;
+            }
+            let mut diff = 0u8;
+            for (x, y) in a.iter().zip(b.iter()) {
+                diff |= x ^ y;
+            }
+            if diff != 0 {
+                return false;
+            }
+            expected_prev = mac.clone();
+        }
+        true
+    }
+
+    /// Appends this audit record as a single tamper-evident, hash-chained JSON line to
+    /// `<storage_dir>/<safe_session_id>.audit.jsonl` under a cross-process lock with `sync_all`.
     pub fn append_to_dir(&self, dir: &Path, session_id: &str) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
         #[cfg(unix)]
@@ -1714,9 +1822,32 @@ impl SessionAuditRecord {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
         }
+        let _lock = SessionLock::acquire(dir, &format!("{session_id}.audit"))?;
         let safe_name = SessionTaintDag::safe_file_name(session_id);
         let path = dir.join(format!("{safe_name}.audit.jsonl"));
-        let json_line = serde_json::to_string(self)
+
+        // Chain to the previous record's HMAC if present, otherwise "GENESIS".
+        let prev_hash = if path.exists() {
+            std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|content| {
+                    content
+                        .lines()
+                        .rev()
+                        .find(|l| !l.trim().is_empty())
+                        .and_then(|last| serde_json::from_str::<SessionAuditRecord>(last).ok())
+                        .and_then(|rec| rec.record_hmac)
+                })
+                .unwrap_or_else(|| "GENESIS".to_string())
+        } else {
+            "GENESIS".to_string()
+        };
+
+        let mut chained = self.clone();
+        chained.prev_hash = Some(prev_hash.clone());
+        chained.record_hmac = Some(chained.compute_record_hmac(&prev_hash));
+
+        let json_line = serde_json::to_string(&chained)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         use std::io::Write;
         let mut file = std::fs::OpenOptions::new()
@@ -1729,8 +1860,9 @@ impl SessionAuditRecord {
             let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
         }
         writeln!(file, "{}", json_line)?;
+        file.sync_all()?;
 
-        // Enforce bounded retention (MAX_AUDIT_RECORDS_PER_SESSION)
+        // Enforce bounded retention (MAX_AUDIT_RECORDS_PER_SESSION) atomically under lock
         if let Ok(meta) = std::fs::metadata(&path) {
             if meta.len() > 2 * 1024 * 1024 {
                 if let Ok(content) = std::fs::read_to_string(&path) {
@@ -1739,7 +1871,7 @@ impl SessionAuditRecord {
                     if lines.len() > MAX_AUDIT_RECORDS_PER_SESSION {
                         let kept = &lines[lines.len() - MAX_AUDIT_RECORDS_PER_SESSION..];
                         let trimmed = format!("{}\n", kept.join("\n"));
-                        let _ = std::fs::write(&path, trimmed.as_bytes());
+                        let _ = crate::trust_store::atomic_write_bytes(&path, trimmed.as_bytes());
                     }
                 }
             }
@@ -2219,9 +2351,19 @@ mod tests {
         rec2.append_to_dir(&temp_dir, session_id).unwrap();
         rec3.append_to_dir(&temp_dir, session_id).unwrap();
 
-        // 2. Read back
+        // 2. Read back and verify tamper-evident HMAC chain
         let records = SessionAuditRecord::read_all_from_dir(&temp_dir, session_id).unwrap();
         assert_eq!(records.len(), 3);
+        assert!(
+            SessionAuditRecord::verify_chain(&records),
+            "Chained audit records must verify cleanly"
+        );
+        let mut tampered = records.clone();
+        tampered[1].verdict = "Allow".to_string();
+        assert!(
+            !SessionAuditRecord::verify_chain(&tampered),
+            "Tampered audit record must fail HMAC chain verification"
+        );
         assert_eq!(records[0].verdict, "Allow");
         assert_eq!(records[1].verdict, "Deny");
         assert_eq!(records[2].verdict, "RequireApproval");
@@ -2301,6 +2443,9 @@ mod tests {
             "git reset --hard HEAD~3",
             "chmod 777 deploy.sh",
             "dd if=/dev/zero of=/dev/sda",
+            "env rm -rf /tmp/test",
+            "sudo rm -rf /tmp/test",
+            "sh -c \"rm -rf /tmp/test\"",
         ] {
             assert!(
                 classify_destructive_shell_command(bad).is_some(),

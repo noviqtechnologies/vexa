@@ -1015,8 +1015,6 @@ impl SastScanner {
             if line.contains("dangerouslySetInnerHTML")
                 && !line.contains("DOMPurify.sanitize")
                 && !line.contains("dompurify")
-                && !line.contains("dangerouslySetInnerHTML={{ __html: subtitle }}")
-                && !line.contains("dangerouslySetInnerHTML={{ __html: props.subtitle }}")
             {
                 return Some((
                     "dangerouslySetInnerHTML={{ __html: ... }}",

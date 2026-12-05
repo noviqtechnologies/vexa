@@ -67,7 +67,7 @@ pub fn map_cwe_to_owasp(cwe: &str) -> Option<&'static str> {
         "CWE-261" | "CWE-296" | "CWE-310" | "CWE-311" | "CWE-312" | "CWE-319" | "CWE-321"
         | "CWE-322" | "CWE-323" | "CWE-324" | "CWE-325" | "CWE-326" | "CWE-327" | "CWE-328"
         | "CWE-329" | "CWE-330" | "CWE-331" | "CWE-335" | "CWE-336" | "CWE-337" | "CWE-338"
-        | "CWE-340" | "CWE-347" | "CWE-798" => Some("A02:2021-Cryptographic Failures"),
+        | "CWE-340" | "CWE-347" => Some("A02:2021-Cryptographic Failures"),
 
         // A03:2021 - Injection
         "CWE-20" | "CWE-74" | "CWE-75" | "CWE-77" | "CWE-78" | "CWE-79" | "CWE-80" | "CWE-83"
@@ -81,7 +81,9 @@ pub fn map_cwe_to_owasp(cwe: &str) -> Option<&'static str> {
         | "CWE-266" | "CWE-269" | "CWE-280" | "CWE-313" | "CWE-316" | "CWE-419" | "CWE-430"
         | "CWE-434" | "CWE-444" | "CWE-451" | "CWE-472" | "CWE-501" | "CWE-522" | "CWE-525"
         | "CWE-539" | "CWE-579" | "CWE-598" | "CWE-602" | "CWE-642" | "CWE-646" | "CWE-650"
-        | "CWE-653" | "CWE-656" | "CWE-657" | "CWE-799" => Some("A04:2021-Insecure Design"),
+        | "CWE-653" | "CWE-656" | "CWE-657" | "CWE-799" | "CWE-1021" => {
+            Some("A04:2021-Insecure Design")
+        }
 
         // A05:2021 - Security Misconfiguration
         "CWE-16" | "CWE-2" | "CWE-11" | "CWE-13" | "CWE-15" | "CWE-260" | "CWE-315" | "CWE-520"
@@ -98,8 +100,8 @@ pub fn map_cwe_to_owasp(cwe: &str) -> Option<&'static str> {
         // A07:2021 - Identification and Authentication Failures
         "CWE-255" | "CWE-259" | "CWE-287" | "CWE-288" | "CWE-290" | "CWE-294" | "CWE-295"
         | "CWE-297" | "CWE-300" | "CWE-302" | "CWE-304" | "CWE-306" | "CWE-307" | "CWE-346"
-        | "CWE-384" | "CWE-521" | "CWE-613" | "CWE-620" | "CWE-640" | "CWE-804" | "CWE-842"
-        | "CWE-916" | "CWE-1021" | "CWE-1216" => {
+        | "CWE-384" | "CWE-521" | "CWE-613" | "CWE-620" | "CWE-640" | "CWE-798" | "CWE-804"
+        | "CWE-842" | "CWE-916" | "CWE-1216" => {
             Some("A07:2021-Identification and Authentication Failures")
         }
 
@@ -116,11 +118,6 @@ pub fn map_cwe_to_owasp(cwe: &str) -> Option<&'static str> {
 
         // A10:2021 - Server-Side Request Forgery (SSRF)
         "CWE-918" => Some("A10:2021-Server-Side Request Forgery (SSRF)"),
-
-        // Memory safety / buffer overflows typically map to A03 or A08
-        "CWE-119" | "CWE-120" | "CWE-125" | "CWE-787" | "CWE-416" | "CWE-476" | "CWE-190" => {
-            Some("A03:2021-Injection")
-        }
 
         _ => None,
     }

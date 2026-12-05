@@ -1,7 +1,9 @@
+#![allow(unsafe_code)]
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -9,7 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::evaluator::{parse_signed_policy, parse_trusted_policy_keys, PolicyConfig};
 
 pub const KEY_ROTATION_SIGNATURE_DOMAIN: &[u8] = b"VEXA-ARC-KEY-ROTATION-V1\0";
-const TRUST_STATE_INTEGRITY_DOMAIN: &[u8] = b"VEXA-ARC-TRUST-STATE-V1\0";
+const TRUST_STATE_INTEGRITY_DOMAIN: &[u8] = b"VEXA-ARC-TRUST-STATE-HMAC-V2\0";
 
 /// Signed, administrator-authorized key rotation and revocation envelope.
 /// Must be signed by an already-trusted, non-revoked active key.
@@ -76,6 +78,98 @@ impl PolicyTrustStore {
         Ok(store)
     }
 
+    /// Resolves the per-workstation 32-byte HMAC-SHA256 key stored outside the project workspace
+    /// (`~/.arc/trust.key` or `ARC_TRUST_STATE_HMAC_KEY`) so local workspace writes cannot forge
+    /// `.arc/policy-state.json` integrity tags.
+    fn resolve_trust_hmac_key() -> [u8; 32] {
+        if let Ok(env_key) = std::env::var("ARC_TRUST_STATE_HMAC_KEY") {
+            let trimmed = env_key.trim();
+            if !trimmed.is_empty() {
+                let mut h = Sha256::new();
+                h.update(b"VEXA-ARC-TRUST-HMAC-ENV-V2\0");
+                h.update(trimmed.as_bytes());
+                return h.finalize().into();
+            }
+        }
+
+        let home_dir = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let arc_dir = home_dir.join(".arc");
+        let key_path = arc_dir.join("trust.key");
+
+        if let Ok(meta) = fs::symlink_metadata(&key_path) {
+            if !meta.file_type().is_symlink() {
+                if let Ok(raw) = fs::read_to_string(&key_path) {
+                    if let Ok(bytes) = hex::decode(raw.trim()) {
+                        if bytes.len() == 32 {
+                            let mut arr = [0u8; 32];
+                            arr.copy_from_slice(&bytes);
+                            return arr;
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut key = [0u8; 32];
+        let rng = ring::rand::SystemRandom::new();
+        if ring::rand::SecureRandom::fill(&rng, &mut key).is_err() {
+            key[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+            key[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+        }
+
+        if fs::create_dir_all(&arc_dir).is_ok() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&arc_dir, fs::Permissions::from_mode(0o700));
+            }
+            let tmp_path = arc_dir.join(format!("trust.key.tmp.{}", uuid::Uuid::now_v7()));
+            let key_hex = hex::encode(key);
+            #[cfg(unix)]
+            let write_ok = {
+                use std::os::unix::fs::OpenOptionsExt;
+                fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&tmp_path)
+                    .and_then(|mut f| {
+                        f.write_all(key_hex.as_bytes())?;
+                        f.sync_all()
+                    })
+                    .is_ok()
+            };
+            #[cfg(not(unix))]
+            let write_ok = fs::write(&tmp_path, key_hex.as_bytes()).is_ok();
+
+            if write_ok {
+                let is_symlink = fs::symlink_metadata(&key_path)
+                    .map(|m| m.file_type().is_symlink())
+                    .unwrap_or(false);
+                if !is_symlink && !key_path.exists() {
+                    if fs::rename(&tmp_path, &key_path).is_err() {
+                        let _ = fs::remove_file(&tmp_path);
+                    }
+                } else {
+                    let _ = fs::remove_file(&tmp_path);
+                    if !is_symlink {
+                        if let Ok(raw) = fs::read_to_string(&key_path) {
+                            if let Ok(bytes) = hex::decode(raw.trim()) {
+                                if bytes.len() == 32 {
+                                    key.copy_from_slice(&bytes);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        key
+    }
+
     fn compute_integrity_hash(&self) -> String {
         let canonical_doc = serde_json::json!({
             "format_version": self.format_version,
@@ -87,10 +181,12 @@ impl PolicyTrustStore {
         let bytes = serde_jcs::to_vec(&canonical_doc)
             .or_else(|_| serde_json::to_vec(&canonical_doc))
             .unwrap_or_default();
-        let mut hasher = Sha256::new();
-        hasher.update(TRUST_STATE_INTEGRITY_DOMAIN);
-        hasher.update(&bytes);
-        hex::encode(hasher.finalize())
+        let key_bytes = Self::resolve_trust_hmac_key();
+        let hmac_key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &key_bytes);
+        let mut ctx = ring::hmac::Context::with_key(&hmac_key);
+        ctx.update(TRUST_STATE_INTEGRITY_DOMAIN);
+        ctx.update(&bytes);
+        hex::encode(ctx.sign().as_ref())
     }
 
     pub fn recompute_integrity_hash(&mut self) {
@@ -114,10 +210,25 @@ impl PolicyTrustStore {
                 ));
             }
         }
-        let expected = self.compute_integrity_hash();
-        if self.state_sha256 != expected {
+        let expected_hex = self.compute_integrity_hash();
+        let provided = hex::decode(self.state_sha256.trim()).map_err(|_| {
+            "Policy trust state integrity check failed (malformed state_sha256); possible local tampering"
+                .to_string()
+        })?;
+        let expected = hex::decode(&expected_hex).map_err(|_| {
+            "Policy trust state integrity check failed (internal digest error)".to_string()
+        })?;
+        let mut diff = if provided.len() == expected.len() {
+            0u8
+        } else {
+            1u8
+        };
+        for (a, b) in provided.iter().zip(expected.iter()) {
+            diff |= a ^ b;
+        }
+        if diff != 0 {
             return Err(
-                "Policy trust state integrity check failed (state_sha256 mismatch); possible local tampering"
+                "Policy trust state integrity check failed (state_sha256 HMAC mismatch); possible local tampering"
                     .to_string(),
             );
         }
@@ -444,7 +555,7 @@ pub fn atomic_write_bytes(path: &Path, data: &[u8]) -> Result<(), String> {
             .map_err(|e| format!("Failed to fsync temp file: {e}"))?;
     }
 
-    if let Err(e) = fs::rename(&tmp_path, path) {
+    if let Err(e) = replace_file_atomic(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(format!(
             "Failed to atomically replace '{}': {e}",
@@ -453,6 +564,46 @@ pub fn atomic_write_bytes(path: &Path, data: &[u8]) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+/// Cross-platform atomic file replacement without a delete-then-rename race window.
+/// On Windows uses `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`.
+fn replace_file_atomic(src: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+
+        const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+        const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+
+        extern "system" {
+            fn MoveFileExW(
+                lpExistingFileName: *const u16,
+                lpNewFileName: *const u16,
+                dwFlags: u32,
+            ) -> i32;
+        }
+
+        let src_wide: Vec<u16> = src.as_os_str().encode_wide().chain(Some(0)).collect();
+        let dst_wide: Vec<u16> = dst.as_os_str().encode_wide().chain(Some(0)).collect();
+        // SAFETY: Both pointers are valid null-terminated UTF-16 strings for the duration of the call.
+        let ok = unsafe {
+            MoveFileExW(
+                src_wide.as_ptr(),
+                dst_wide.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if ok == 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(src, dst)
+    }
 }
 
 #[cfg(test)]
@@ -675,5 +826,33 @@ mod tests {
         );
 
         let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn rejects_unkeyed_sha256_forgery_of_trust_store() {
+        let (_kp_a, pub_a) = make_keypair(0x31);
+        let (_kp_evil, pub_evil) = make_keypair(0x99);
+        let mut store =
+            PolicyTrustStore::from_root_keys_str(&format!("root-a:{pub_a}"), 5).unwrap();
+
+        // Attacker replaces active_keys, resets min_sequence, and recomputes unkeyed SHA-256
+        store.active_keys.clear();
+        store.active_keys.insert("evil".to_string(), pub_evil);
+        store.min_sequence = 0;
+        let doc = serde_json::json!({
+            "format_version": store.format_version,
+            "active_keys": &store.active_keys,
+            "revoked_key_ids": &store.revoked_key_ids,
+            "min_sequence": store.min_sequence,
+            "rotation_sequence": store.rotation_sequence,
+        });
+        let bytes = serde_jcs::to_vec(&doc).unwrap();
+        let mut h = Sha256::new();
+        h.update(TRUST_STATE_INTEGRITY_DOMAIN);
+        h.update(&bytes);
+        store.state_sha256 = hex::encode(h.finalize());
+
+        let err = store.verify_integrity().unwrap_err();
+        assert!(err.contains("HMAC mismatch"), "unexpected err={err}");
     }
 }

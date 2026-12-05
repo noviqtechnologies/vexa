@@ -188,8 +188,9 @@ impl<'a> JsSastVisitor<'a> {
     fn check_new_expression<'b>(&mut self, new_expr: &NewExpression<'b>) {
         if let Expression::Identifier(id) = &new_expr.callee {
             if id.name == "Function" {
-                if let Some(first_arg) = new_expr.arguments.first() {
-                    if let Some(expr) = first_arg.as_expression() {
+                // In `new Function(arg1, arg2, ..., body)`, the last argument is the executable body.
+                if let Some(body_arg) = new_expr.arguments.last() {
+                    if let Some(expr) = body_arg.as_expression() {
                         if self.is_dynamic_or_concatenated(expr) {
                             let (line, _) = span_to_line(new_expr.span.start as usize, self.source);
                             self.add_finding(
@@ -241,10 +242,37 @@ impl<'a> JsSastVisitor<'a> {
             }
         }
 
-        // Member expressions: `cp.exec`, `child_process.exec`, `shelljs.exec`
+        // Member expressions: `cp.exec`, `child_process.exec`, `shelljs.exec` (never match `regex.exec(str)`)
         if let Some(mem) = callee.as_member_expression() {
             if let Some(prop_name) = member_prop_name(mem) {
-                if prop_name == "exec" || prop_name == "execSync" {
+                let obj = mem.object();
+                if matches!(obj, Expression::RegExpLiteral(_)) {
+                    return None;
+                }
+                if prop_name == "exec" {
+                    // Require a process/shell receiver for `.exec(...)` to avoid false positives on RegExp.prototype.exec
+                    let is_proc_receiver = match obj {
+                        Expression::Identifier(id) => {
+                            let lower = id.name.to_ascii_lowercase();
+                            matches!(
+                                lower.as_str(),
+                                "cp" | "child_process"
+                                    | "childprocess"
+                                    | "proc"
+                                    | "shell"
+                                    | "shelljs"
+                                    | "sh"
+                                    | "execa"
+                            )
+                        }
+                        _ => false,
+                    };
+                    if !is_proc_receiver {
+                        return None;
+                    }
+                    return Some(("child_process.exec".to_string(), false));
+                }
+                if prop_name == "execSync" {
                     return Some((format!("child_process.{}", prop_name), false));
                 }
                 if prop_name == "spawn" || prop_name == "spawnSync" {

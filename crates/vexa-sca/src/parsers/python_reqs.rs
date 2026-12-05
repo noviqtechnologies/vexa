@@ -305,69 +305,40 @@ impl PythonRequirementsParser {
     }
 
     pub fn parse_specifier(base: &str) -> (&str, PackageResolutionState) {
-        // Order matters: check "===" before "=="
-        if let Some(idx) = base.find("===") {
-            let (n, v) = base.split_at(idx);
-            (
-                n.trim(),
-                PackageResolutionState::Pinned(v.trim_start_matches("===").trim().to_string()),
-            )
-        } else if let Some(idx) = base.find("==") {
-            let (n, v) = base.split_at(idx);
-            (
-                n.trim(),
-                PackageResolutionState::Pinned(v.trim_start_matches("==").trim().to_string()),
-            )
-        } else if let Some(idx) = base.find(">=") {
-            let (n, v) = base.split_at(idx);
-            (
-                n.trim(),
+        // Pick the earliest operator occurrence so multi-constraint specs like `requests<3.0.0,>=2.20.0`
+        // split cleanly at `<` rather than corrupting the package name.
+        const OPS: &[&str] = &["===", "==", ">=", "~=", "<=", "!=", "<", ">"];
+        let mut best: Option<(usize, &str)> = None;
+        for &op in OPS {
+            if let Some(idx) = base.find(op) {
+                match best {
+                    None => best = Some((idx, op)),
+                    Some((best_idx, best_op))
+                        if idx < best_idx || (idx == best_idx && op.len() > best_op.len()) =>
+                    {
+                        best = Some((idx, op));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let Some((idx, op)) = best else {
+            return (base.trim(), PackageResolutionState::Unconstrained);
+        };
+        let (n, v) = base.split_at(idx);
+        let name = n.trim();
+        let rest = v.trim();
+        match op {
+            "===" | "==" if !rest.contains(',') => (
+                name,
+                PackageResolutionState::Pinned(rest.trim_start_matches(op).trim().to_string()),
+            ),
+            _ => (
+                name,
                 PackageResolutionState::UnpinnedRange {
-                    constraint: v.trim().to_string(),
+                    constraint: rest.to_string(),
                 },
-            )
-        } else if let Some(idx) = base.find("~=") {
-            let (n, v) = base.split_at(idx);
-            (
-                n.trim(),
-                PackageResolutionState::UnpinnedRange {
-                    constraint: v.trim().to_string(),
-                },
-            )
-        } else if let Some(idx) = base.find("<=") {
-            let (n, v) = base.split_at(idx);
-            (
-                n.trim(),
-                PackageResolutionState::UnpinnedRange {
-                    constraint: v.trim().to_string(),
-                },
-            )
-        } else if let Some(idx) = base.find('<') {
-            let (n, v) = base.split_at(idx);
-            (
-                n.trim(),
-                PackageResolutionState::UnpinnedRange {
-                    constraint: v.trim().to_string(),
-                },
-            )
-        } else if let Some(idx) = base.find('>') {
-            let (n, v) = base.split_at(idx);
-            (
-                n.trim(),
-                PackageResolutionState::UnpinnedRange {
-                    constraint: v.trim().to_string(),
-                },
-            )
-        } else if let Some(idx) = base.find("!=") {
-            let (n, v) = base.split_at(idx);
-            (
-                n.trim(),
-                PackageResolutionState::UnpinnedRange {
-                    constraint: v.trim().to_string(),
-                },
-            )
-        } else {
-            (base.trim(), PackageResolutionState::Unconstrained)
+            ),
         }
     }
 

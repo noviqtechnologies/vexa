@@ -117,12 +117,16 @@ impl VexSuppressionRule {
         let pkg_lower = finding.package.to_ascii_lowercase();
         let pkg_ver = format!("{}@{}", pkg_lower, finding.version.to_ascii_lowercase());
         self.product_ids.iter().any(|pid| {
-            let p = pid.to_ascii_lowercase();
+            let p = pid
+                .to_ascii_lowercase()
+                .replace("%40", "@")
+                .replace("%3a", ":")
+                .replace("%2f", "/");
+            // Require exact version match when a version is present in the product ID; never match all versions.
             p == pkg_lower
                 || p == pkg_ver
                 || p.ends_with(&format!("/{}", pkg_ver))
                 || p.ends_with(&format!(":{}", pkg_ver))
-                || p.contains(&format!("/{}@", pkg_lower))
         })
     }
 }

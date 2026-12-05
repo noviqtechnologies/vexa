@@ -209,25 +209,14 @@ pub fn format_cyclonedx_sbom(
             }
 
             if let Some(integrity) = &node.info.integrity {
-                let alg = if integrity.starts_with("sha512-") || integrity.len() == 128 {
-                    "SHA-512"
-                } else if integrity.starts_with("sha256-") || integrity.len() == 64 {
-                    "SHA-256"
-                } else if integrity.starts_with("sha1-") || integrity.len() == 40 {
-                    "SHA-1"
-                } else {
-                    "SHA-256"
-                };
                 let raw_hash = integrity
                     .trim_start_matches("sha512-")
+                    .trim_start_matches("sha384-")
                     .trim_start_matches("sha256-")
-                    .trim_start_matches("sha1-");
+                    .trim_start_matches("sha1-")
+                    .trim_start_matches("md5-");
 
-                let hex_content = if (raw_hash.len() == 32
-                    || raw_hash.len() == 40
-                    || raw_hash.len() == 64
-                    || raw_hash.len() == 96
-                    || raw_hash.len() == 128)
+                let hex_content = if matches!(raw_hash.len(), 32 | 40 | 64 | 96 | 128)
                     && raw_hash.chars().all(|c| c.is_ascii_hexdigit())
                 {
                     Some(raw_hash.to_lowercase())
@@ -236,7 +225,15 @@ pub fn format_cyclonedx_sbom(
                 };
 
                 if let Some(content) = hex_content {
-                    if matches!(content.len(), 32 | 40 | 64 | 96 | 128) {
+                    let alg = match content.len() {
+                        32 => Some("MD5"),
+                        40 => Some("SHA-1"),
+                        64 => Some("SHA-256"),
+                        96 => Some("SHA-384"),
+                        128 => Some("SHA-512"),
+                        _ => None,
+                    };
+                    if let Some(alg) = alg {
                         comp_obj["hashes"] = json!([
                             {
                                 "alg": alg,
@@ -344,7 +341,7 @@ pub fn format_cyclonedx_sbom(
                         "detail": "Direct call site detected to vulnerable symbol and advisory is listed in KEV."
                     }),
                     ReachabilityStatus::Reachable => json!({
-                        "state": "affected",
+                        "state": "exploitable",
                         "detail": "Direct call site detected to vulnerable symbol in analyzed source (reachable; exploitability requires runtime context)."
                     }),
                     ReachabilityStatus::Unreachable if is_positive_proof_unreachable => json!({
@@ -573,26 +570,39 @@ pub fn format_spdx_sbom(
                 "externalRefs": external_refs
             });
 
-            // Add artifact verification checksum if available
+            // Add artifact verification checksum if available (SPDX 2.3 §7.10 requires lowercase hex)
             if let Some(integrity) = &node.info.integrity {
-                let (alg, val) = if let Some(stripped) = integrity.strip_prefix("sha512-") {
-                    ("SHA512", stripped)
-                } else if let Some(stripped) = integrity.strip_prefix("sha256-") {
-                    ("SHA256", stripped)
-                } else if integrity.len() == 64 {
-                    ("SHA256", integrity.as_str())
-                } else if integrity.len() == 128 {
-                    ("SHA512", integrity.as_str())
+                let raw_hash = integrity
+                    .trim_start_matches("sha512-")
+                    .trim_start_matches("sha384-")
+                    .trim_start_matches("sha256-")
+                    .trim_start_matches("sha1-")
+                    .trim_start_matches("md5-");
+                let hex_val = if matches!(raw_hash.len(), 32 | 40 | 64 | 96 | 128)
+                    && raw_hash.chars().all(|c| c.is_ascii_hexdigit())
+                {
+                    Some(raw_hash.to_ascii_lowercase())
                 } else {
-                    ("SHA256", integrity.as_str())
+                    decode_base64_to_hex(raw_hash)
                 };
-
-                pkg_obj["checksums"] = json!([
-                    {
-                        "algorithm": alg,
-                        "checksumValue": val
+                if let Some(val) = hex_val {
+                    let alg = match val.len() {
+                        32 => Some("MD5"),
+                        40 => Some("SHA1"),
+                        64 => Some("SHA256"),
+                        96 => Some("SHA384"),
+                        128 => Some("SHA512"),
+                        _ => None,
+                    };
+                    if let Some(alg) = alg {
+                        pkg_obj["checksums"] = json!([
+                            {
+                                "algorithm": alg,
+                                "checksumValue": val
+                            }
+                        ]);
                     }
-                ]);
+                }
             }
 
             packages.push(pkg_obj);

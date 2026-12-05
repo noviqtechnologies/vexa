@@ -77,7 +77,7 @@ During evaluation, make the job non-blocking and archive outputs. Before enforce
 
 ## Remediation helper
 
-`vexa sca fix --dry-run` is intended to preview proposals. Before applying changes, use a clean worktree and review the entire diff; then run the package manager, application tests, and build yourself. The helper may edit the root manifest and invoke package-manager lockfile regeneration. On failure, it attempts to restore captured root manifests/lockfiles, but it does not roll back `node_modules`, nested workspace files, registry effects, or arbitrary process side effects. Do not auto-merge generated changes.
+`vexa sca fix --dry-run` is intended to preview proposals (optionally scoped to a single dependency with `--package <name>` and `--version <ver>`). Before applying changes, use a clean worktree and review the entire diff; then run the package manager, application tests, and build yourself. The helper may edit the root manifest and invoke package-manager lockfile regeneration. On failure, it attempts to restore captured root manifests/lockfiles, but it does not roll back `node_modules`, nested workspace files, registry effects, or arbitrary process side effects. Do not auto-merge generated changes.
 
 ## Policy files
 
