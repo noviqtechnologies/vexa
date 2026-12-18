@@ -1,7 +1,18 @@
 # cargo-deny configuration for vexa workspace
 [advisories]
 version = 2
-ignore = []
+# Only unmaintained-crate notices with no upstream fix are ignored; zero security vulnerabilities are ignored.
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained notice; migration to jiff/time tracked separately" },
+    { id = "RUSTSEC-2024-0436", reason = "paste unmaintained notice (transitive proc-macro dependency)" },
+    { id = "RUSTSEC-2025-0075", reason = "unic-char-range unmaintained (transitive via rustpython-parser 0.4)" },
+    { id = "RUSTSEC-2025-0080", reason = "unic-common unmaintained (transitive via rustpython-parser 0.4)" },
+    { id = "RUSTSEC-2025-0081", reason = "unic-char-property unmaintained (transitive via rustpython-parser 0.4)" },
+    { id = "RUSTSEC-2025-0090", reason = "unic-emoji-char unmaintained (transitive via rustpython-parser 0.4)" },
+    { id = "RUSTSEC-2025-0098", reason = "unic-ucd-version unmaintained (transitive via rustpython-parser 0.4)" },
+    { id = "RUSTSEC-2025-0100", reason = "unic-ucd-ident unmaintained (transitive via rustpython-parser 0.4)" },
+    { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml unmaintained (transitive via serde_yaml)" },
+]
 
 [licenses]
 version = 2
@@ -22,9 +33,32 @@ allow = [
     "OpenSSL",
 ]
 
+# Scoped exceptions ONLY for malachite* crates pulled transitively by rustpython-parser 0.4
+[[licenses.exceptions]]
+name = "malachite"
+allow = ["LGPL-3.0-only"]
+
+[[licenses.exceptions]]
+name = "malachite-base"
+allow = ["LGPL-3.0-only"]
+
+[[licenses.exceptions]]
+name = "malachite-bigint"
+allow = ["LGPL-3.0-only"]
+
+[[licenses.exceptions]]
+name = "malachite-nz"
+allow = ["LGPL-3.0-only"]
+
+[[licenses.exceptions]]
+name = "malachite-q"
+allow = ["LGPL-3.0-only"]
+
 [bans]
 multiple-versions = "warn"
-wildcards = "deny"
+# Internal workspace crates use path dependencies without crates.io publishing.
+wildcards = "warn"
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"
