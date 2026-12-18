@@ -58,8 +58,14 @@ pub fn build_verification_spec(detector: &str, raw_secret: &str) -> Option<Verif
             url: "https://api.github.com/user",
             headers: vec![
                 ("Authorization".to_string(), format!("Bearer {token}")),
-                ("User-Agent".to_string(), "vexa-secrets-verifier/1.0".to_string()),
-                ("Accept".to_string(), "application/vnd.github+json".to_string()),
+                (
+                    "User-Agent".to_string(),
+                    "vexa-secrets-verifier/1.0".to_string(),
+                ),
+                (
+                    "Accept".to_string(),
+                    "application/vnd.github+json".to_string(),
+                ),
             ],
         }),
         "SEC-OAI-001" => Some(VerificationSpec {
