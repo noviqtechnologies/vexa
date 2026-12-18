@@ -1,7 +1,8 @@
 //! Active secret verification against provider APIs.
 //!
-//! `build_verification_spec` is sans-I/O and always available.
-//! `verify_secret` requires the `verify` feature (enabled with `reqwest`).
+//! Pure sans-I/O active secret verification specs and HTTP response classification.
+//! Callers execute `VerificationSpec` with their own HTTP client (redirects disabled, short timeout)
+//! and pass the resulting status code and optional body to `evaluate_verification_response`.
 
 use serde::{Deserialize, Serialize};
 
@@ -105,104 +106,63 @@ pub fn build_verification_spec(detector: &str, raw_secret: &str) -> Option<Verif
     }
 }
 
-/// Actively verifies a detected secret against its provider API.
-/// Uses a 5-second timeout and disables redirects to prevent SSRF/credential leakage.
-#[cfg(feature = "verify")]
-pub async fn verify_secret(detector: &str, raw_secret: &str) -> VerificationResult {
-    let Some(spec) = build_verification_spec(detector, raw_secret) else {
-        return VerificationResult {
-            status: VerificationStatus::Unknown,
-            provider: "unsupported".to_string(),
-            detail: format!("Active verification is not supported for detector {detector}"),
-        };
-    };
-
-    let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-    {
-        Ok(c) => c,
-        Err(err) => {
-            return VerificationResult {
-                status: VerificationStatus::Unknown,
-                provider: spec.provider.to_string(),
-                detail: format!("Failed to initialize HTTP client: {err}"),
-            };
-        }
-    };
-
-    let mut req = match spec.method {
-        ProbeMethod::Get => client.get(spec.url),
-        ProbeMethod::Post => client.post(spec.url),
-    };
-    for (k, v) in &spec.headers {
-        req = req.header(k, v);
-    }
-
-    match req.send().await {
-        Ok(resp) => {
-            let code = resp.status().as_u16();
-            match code {
-                200..=299 => {
-                    if spec.provider == "slack" {
-                        // Slack Web API returns HTTP 200 even for invalid/revoked tokens with {"ok": false}.
-                        match resp.json::<serde_json::Value>().await {
-                            Ok(val) if val.get("ok").and_then(|v| v.as_bool()) == Some(true) => {
-                                VerificationResult {
-                                    status: VerificationStatus::Active,
-                                    provider: spec.provider.to_string(),
-                                    detail: "Slack auth.test returned ok=true (credential active)"
-                                        .to_string(),
-                                }
-                            }
-                            Ok(val) => {
-                                let err = val
-                                    .get("error")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("invalid_auth");
-                                VerificationResult {
-                                    status: VerificationStatus::Inactive,
-                                    provider: spec.provider.to_string(),
-                                    detail: format!("Slack auth.test returned ok=false ({err})"),
-                                }
-                            }
-                            Err(_) => VerificationResult {
-                                status: VerificationStatus::Unknown,
-                                provider: spec.provider.to_string(),
-                                detail: "Slack auth.test returned non-JSON HTTP 200 response"
-                                    .to_string(),
-                            },
-                        }
-                    } else {
-                        VerificationResult {
-                            status: VerificationStatus::Active,
-                            provider: spec.provider.to_string(),
-                            detail: format!("Provider returned HTTP {code} (credential active)"),
-                        }
+/// Pure sans-I/O classification of a provider API response for a `VerificationSpec`.
+/// Correctly handles Slack's `auth.test` quirk (HTTP 200 with `{"ok": false}` for revoked tokens).
+pub fn evaluate_verification_response(
+    provider: &str,
+    status_code: u16,
+    response_body: Option<&str>,
+) -> VerificationResult {
+    match status_code {
+        200..=299 => {
+            if provider.eq_ignore_ascii_case("slack") {
+                let compact: String = response_body
+                    .unwrap_or("")
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect();
+                if compact.contains("\"ok\":true") {
+                    VerificationResult {
+                        status: VerificationStatus::Active,
+                        provider: provider.to_string(),
+                        detail: "Slack auth.test returned ok=true (credential active)".to_string(),
+                    }
+                } else if compact.contains("\"ok\":false") {
+                    VerificationResult {
+                        status: VerificationStatus::Inactive,
+                        provider: provider.to_string(),
+                        detail: "Slack auth.test returned ok=false (credential rejected)"
+                            .to_string(),
+                    }
+                } else {
+                    VerificationResult {
+                        status: VerificationStatus::Unknown,
+                        provider: provider.to_string(),
+                        detail: "Slack auth.test returned ambiguous HTTP 200 payload".to_string(),
                     }
                 }
-                401 | 403 => VerificationResult {
-                    status: VerificationStatus::Inactive,
-                    provider: spec.provider.to_string(),
-                    detail: format!("Provider returned HTTP {code} (credential rejected)"),
-                },
-                429 => VerificationResult {
-                    status: VerificationStatus::Unknown,
-                    provider: spec.provider.to_string(),
-                    detail: "Provider rate-limited verification request (HTTP 429)".to_string(),
-                },
-                _ => VerificationResult {
-                    status: VerificationStatus::Unknown,
-                    provider: spec.provider.to_string(),
-                    detail: format!("Provider returned HTTP {code}"),
-                },
+            } else {
+                VerificationResult {
+                    status: VerificationStatus::Active,
+                    provider: provider.to_string(),
+                    detail: format!("Provider returned HTTP {status_code} (credential active)"),
+                }
             }
         }
-        Err(err) => VerificationResult {
+        401 | 403 => VerificationResult {
+            status: VerificationStatus::Inactive,
+            provider: provider.to_string(),
+            detail: format!("Provider returned HTTP {status_code} (credential rejected)"),
+        },
+        429 => VerificationResult {
             status: VerificationStatus::Unknown,
-            provider: spec.provider.to_string(),
-            detail: format!("Verification request failed: {err}"),
+            provider: provider.to_string(),
+            detail: "Provider rate-limited verification request (HTTP 429)".to_string(),
+        },
+        _ => VerificationResult {
+            status: VerificationStatus::Unknown,
+            provider: provider.to_string(),
+            detail: format!("Provider returned HTTP {status_code}"),
         },
     }
 }
@@ -240,5 +200,21 @@ mod tests {
         assert!(build_verification_spec("SEC-GTH-001", "").is_none());
         assert!(build_verification_spec("SEC-GTH-001", "   \n\t  ").is_none());
         assert!(build_verification_spec("SEC-UNKNOWN-999", "secret").is_none());
+    }
+
+    #[test]
+    fn evaluates_slack_http_200_ok_false_as_inactive() {
+        let inactive = evaluate_verification_response(
+            "slack",
+            200,
+            Some(r#"{"ok": false, "error": "invalid_auth"}"#),
+        );
+        assert_eq!(inactive.status, VerificationStatus::Inactive);
+
+        let active = evaluate_verification_response("slack", 200, Some(r#"{"ok": true}"#));
+        assert_eq!(active.status, VerificationStatus::Active);
+
+        let gh_inactive = evaluate_verification_response("github", 401, None);
+        assert_eq!(gh_inactive.status, VerificationStatus::Inactive);
     }
 }

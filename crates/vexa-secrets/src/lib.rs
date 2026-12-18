@@ -9,8 +9,7 @@ pub mod verify;
 
 pub use engine::{detector_metadata, mask_secret, SecretFinding, SecretRuleMeta, SecretScanEngine};
 pub use entropy::{normalized_entropy, shannon_entropy};
-#[cfg(feature = "verify")]
-pub use verify::verify_secret;
 pub use verify::{
-    build_verification_spec, ProbeMethod, VerificationResult, VerificationSpec, VerificationStatus,
+    build_verification_spec, evaluate_verification_response, ProbeMethod, VerificationResult,
+    VerificationSpec, VerificationStatus,
 };
