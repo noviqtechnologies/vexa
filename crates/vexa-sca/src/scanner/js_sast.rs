@@ -410,7 +410,7 @@ impl<'a> JsSastVisitor<'a> {
             return;
         }
 
-        self.findings.push(CodeFinding {
+        let mut cf = CodeFinding {
             rule_id: rule_id.to_string(),
             category: "SAST".to_string(),
             severity: severity.to_string(),
@@ -420,7 +420,10 @@ impl<'a> JsSastVisitor<'a> {
             line,
             matched_sink: Some(sanitize_sink_signature(sink)),
             remediation: Some(remediation.to_string()),
-        });
+            ..Default::default()
+        };
+        crate::scanner::sast::enrich_code_finding(&mut cf);
+        self.findings.push(cf);
     }
 }
 

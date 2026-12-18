@@ -109,7 +109,7 @@ impl SarifIngestor {
                     .unwrap_or("CWE-1000")
                     .to_string();
 
-                findings.push(CodeFinding {
+                let mut cf = CodeFinding {
                     rule_id,
                     category: "SAST".to_string(),
                     severity,
@@ -122,7 +122,10 @@ impl SarifIngestor {
                         "Review and remediate finding reported by {} at line {}.",
                         tool_name, line_start
                     )),
-                });
+                    ..Default::default()
+                };
+                crate::scanner::sast::enrich_code_finding(&mut cf);
+                findings.push(cf);
             }
         }
 

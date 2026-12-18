@@ -458,6 +458,7 @@ mod tests {
                 line: 42,
                 matched_sink: Some("exec(cmd)".to_string()),
                 remediation: Some("Use execFile".to_string()),
+                ..Default::default()
             });
         let sarif_str = format_sarif_report(
             &scan_result,

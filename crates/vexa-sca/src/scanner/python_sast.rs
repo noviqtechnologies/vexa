@@ -109,7 +109,7 @@ impl<'a> PySastVisitor<'a> {
         if !self.reported_lines.insert((rule_id.to_string(), line)) {
             return;
         }
-        self.findings.push(CodeFinding {
+        let mut cf = CodeFinding {
             rule_id: rule_id.to_string(),
             category: "SAST".to_string(),
             severity: severity.to_string(),
@@ -119,7 +119,10 @@ impl<'a> PySastVisitor<'a> {
             line,
             matched_sink: Some(sanitize_sink_signature(matched_sink)),
             remediation: Some(remediation.to_string()),
-        });
+            ..Default::default()
+        };
+        crate::scanner::sast::enrich_code_finding(&mut cf);
+        self.findings.push(cf);
     }
 
     fn walk_stmts(&mut self, stmts: &[Stmt]) {
@@ -797,6 +800,20 @@ impl<'a> PySastVisitor<'a> {
                 line,
                 "llm.completions.create(messages=...)",
                 "Separate trusted system instructions from untrusted user input using structured role messages rather than string interpolation into system prompts.",
+            );
+            return;
+        }
+
+        // 10. VEXA-SAST-011: Unsafe Archive Extraction / Zip Slip & Zip Bomb (CWE-409 / CWE-22)
+        if last == "extractall" {
+            self.add_finding(
+                "VEXA-SAST-011",
+                "MEDIUM",
+                "Unsafe Archive Extraction via extractall()",
+                Some("CWE-409"),
+                line,
+                "archive.extractall(...)",
+                "Validate member paths against the extraction root and enforce per-entry and aggregate byte budgets before extracting.",
             );
         }
     }

@@ -257,8 +257,12 @@ impl SecretScanner {
                 }
 
                 if let Some(mat) = rule.pattern.find(trimmed) {
-                    let masked = mask_secret(mat.as_str());
-                    findings.push(CodeFinding {
+                    let matched_str = mat.as_str();
+                    if matched_str.contains("EXAMPLEKEY") {
+                        continue;
+                    }
+                    let masked = mask_secret(matched_str);
+                    let mut cf = CodeFinding {
                         rule_id: rule.rule_id.to_string(),
                         category: "SECRET".to_string(),
                         severity: rule.severity.to_string(),
@@ -268,7 +272,10 @@ impl SecretScanner {
                         line: line_no,
                         matched_sink: Some(format!("{} ({})", rule.sink_symbol, masked)),
                         remediation: Some(rule.remediation_hint.to_string()),
-                    });
+                        ..Default::default()
+                    };
+                    crate::scanner::sast::enrich_code_finding(&mut cf);
+                    findings.push(cf);
                     // Avoid emitting duplicate secret alerts on the same line
                     break;
                 }

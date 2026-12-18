@@ -1236,6 +1236,7 @@ mod tests {
                 line: 12,
                 matched_sink: Some("exec(cmd)".to_string()),
                 remediation: None,
+                ..Default::default()
             });
         scan_result
             .code_findings
@@ -1249,6 +1250,7 @@ mod tests {
                 line: 1,
                 matched_sink: Some("AKIA...XXXX".to_string()),
                 remediation: None,
+                ..Default::default()
             });
 
         let license_audit = crate::licenses::license_scanner::LicenseAudit {

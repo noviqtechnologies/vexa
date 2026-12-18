@@ -4,6 +4,23 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
 
+/// Structured 3-part evidence for a SAST or Secret finding (Zero-Code-Sync safe).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CodeEvidence {
+    pub source: String,
+    pub sink: String,
+    pub missing_mitigation: String,
+}
+
+/// Lightweight step in an intra-file or cross-file execution trace.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TraceStep {
+    pub file_path: String,
+    pub line: usize,
+    pub role: String,
+    pub summary: String,
+}
+
 /// A Zero-Code-Sync SAST or Secret finding.
 /// Raw source code lines are NEVER stored in this struct; only the canonical sink signature
 /// (`matched_sink`, capped at <= 64 chars) and POSIX-normalized `file_path` + `line` are retained.
@@ -18,6 +35,158 @@ pub struct CodeFinding {
     pub line: usize,
     pub matched_sink: Option<String>,
     pub remediation: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_test_or_mock: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub impact: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reachability: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exploitability: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assumptions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<CodeEvidence>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trace_steps: Vec<TraceStep>,
+}
+
+/// Cross-OS path classifier for test, mock, fixture, and documentation files.
+/// Normalizes `\` and `/` so Windows, macOS, and Linux paths behave identically.
+pub fn is_test_or_mock_path(rel_path: &str) -> bool {
+    let norm = rel_path.replace('\\', "/").to_ascii_lowercase();
+    let segments: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
+    for seg in &segments {
+        if matches!(
+            *seg,
+            "test"
+                | "tests"
+                | "__tests__"
+                | "spec"
+                | "specs"
+                | "mock"
+                | "mocks"
+                | "fixture"
+                | "fixtures"
+                | "docs"
+                | "documentation"
+                | "example"
+                | "examples"
+                | "sample"
+                | "samples"
+        ) {
+            return true;
+        }
+    }
+    let file = segments.last().copied().unwrap_or("");
+    file.starts_with("test_")
+        || file.contains("_test.")
+        || file.contains(".test.")
+        || file.contains(".spec.")
+        || file.contains("mockdata")
+        || file.contains("mockup")
+        || file == "documentation.tsx"
+        || file == "documentation.jsx"
+}
+
+/// Populate `impact`, `reachability`, `exploitability`, `confidence`, `evidence`, and
+/// `is_test_or_mock` uniformly for any `CodeFinding` (SAST, SECRET, or SUPPLY_CHAIN).
+pub fn enrich_code_finding(finding: &mut CodeFinding) {
+    finding.is_test_or_mock = is_test_or_mock_path(&finding.file_path);
+
+    if finding.confidence.is_none() {
+        finding.confidence = Some(
+            if finding.is_test_or_mock {
+                "LOW"
+            } else {
+                "HIGH"
+            }
+            .to_string(),
+        );
+    }
+
+    if finding.is_test_or_mock
+        && !finding
+            .assumptions
+            .iter()
+            .any(|a| a.contains("test, mock, or documentation"))
+    {
+        finding.assumptions.push(
+            "Located in a test, mock, or documentation path; dismiss if unreachable in production."
+                .to_string(),
+        );
+    }
+
+    if finding.impact.is_none() {
+        let cwe = finding.cwe.as_deref().unwrap_or("");
+        let impact = match cwe {
+            "CWE-78" => "Attacker can execute arbitrary OS commands with application privileges.",
+            "CWE-89" => "Attacker can read, modify, or exfiltrate database records via injected SQL.",
+            "CWE-79" => "Attacker can execute arbitrary JavaScript in victim browser sessions.",
+            "CWE-22" => "Attacker can read or overwrite files outside the intended directory.",
+            "CWE-502" => "Untrusted deserialization can trigger arbitrary code execution.",
+            "CWE-918" => "Attacker can force the server to send requests to internal or metadata endpoints.",
+            "CWE-94" | "CWE-95" => "Attacker can execute arbitrary code in the application runtime.",
+            "CWE-295" => "Disabled TLS validation exposes traffic to man-in-the-middle interception.",
+            "CWE-327" => "Weak cryptographic hash increases collision and credential-cracking risk.",
+            "CWE-798" => "Exposed credential allows unauthorized access to cloud or API infrastructure.",
+            "CWE-409" => "Unbounded archive extraction can exhaust disk or memory (Denial of Service).",
+            _ if finding.category == "SECRET" => {
+                "Exposed credential allows unauthorized access to cloud or API infrastructure."
+            }
+            _ => "Security weakness in application source code may be exploitable by untrusted input.",
+        };
+        finding.impact = Some(impact.to_string());
+    }
+
+    if finding.reachability.is_none() {
+        finding.reachability = Some(
+            if finding.is_test_or_mock {
+                "Internal"
+            } else {
+                "External"
+            }
+            .to_string(),
+        );
+    }
+
+    if finding.exploitability.is_none() {
+        let exploitability = match finding.rule_id.as_str() {
+            "VEXA-SAST-001" | "VEXA-SAST-002" | "VEXA-SAST-003" | "VEXA-SAST-008"
+            | "VEXA-SAST-011" => "Trivial",
+            _ if finding.category == "SECRET" => "Trivial",
+            _ => "Moderate",
+        };
+        finding.exploitability = Some(exploitability.to_string());
+    }
+
+    if finding.evidence.is_none() {
+        let sink_sig = finding
+            .matched_sink
+            .clone()
+            .unwrap_or_else(|| finding.title.clone());
+        let mitigation = finding.remediation.clone().unwrap_or_else(|| {
+            "Validate untrusted inputs and use parameterized or safe APIs.".to_string()
+        });
+        let source = if finding.category == "SECRET" {
+            format!("Hardcoded credential literal in {}", finding.file_path)
+        } else if !finding.trace_steps.is_empty() {
+            finding
+                .trace_steps
+                .first()
+                .map(|s| format!("{} ({}:{})", s.summary, s.file_path, s.line))
+                .unwrap_or_else(|| format!("Input reaching {}:{}", finding.file_path, finding.line))
+        } else {
+            format!("Input or expression at {}:{}", finding.file_path, finding.line)
+        };
+        finding.evidence = Some(CodeEvidence {
+            source,
+            sink: sink_sig,
+            missing_mitigation: mitigation,
+        });
+    }
 }
 
 /// Normalize any Windows (`\`), macOS, or Linux file path relative to `workspace_root`
@@ -99,6 +268,9 @@ impl SastScanner {
             &mut findings,
             &mut coverage,
         );
+        for finding in findings.iter_mut() {
+            enrich_code_finding(finding);
+        }
         (findings, coverage)
     }
 
@@ -291,6 +463,9 @@ impl SastScanner {
             let py_res = crate::scanner::python_sast::scan_python_ast(&rel_path, &content);
             if !py_res.parse_failed {
                 findings.extend(py_res.findings);
+                for finding in findings.iter_mut() {
+                    enrich_code_finding(finding);
+                }
                 return;
             }
             if let Some(err) = py_res.parse_error {
@@ -344,6 +519,7 @@ impl SastScanner {
                     line: line_num,
                     matched_sink: Some(sanitize_sink_signature(sink)),
                     remediation: Some(remediation.to_string()),
+                    ..Default::default()
                 });
                 continue;
             }
@@ -360,6 +536,7 @@ impl SastScanner {
                     line: line_num,
                     matched_sink: Some(sanitize_sink_signature(sink)),
                     remediation: Some(remediation.to_string()),
+                    ..Default::default()
                 });
                 continue;
             }
@@ -377,6 +554,7 @@ impl SastScanner {
                     line: line_num,
                     matched_sink: Some(sanitize_sink_signature(sink)),
                     remediation: Some(remediation.to_string()),
+                    ..Default::default()
                 });
                 continue;
             }
@@ -404,6 +582,7 @@ impl SastScanner {
                     line: line_num,
                     matched_sink: Some(sanitize_sink_signature(sink)),
                     remediation: Some(remediation.to_string()),
+                    ..Default::default()
                 });
                 continue;
             }
@@ -420,6 +599,7 @@ impl SastScanner {
                     line: line_num,
                     matched_sink: Some(sanitize_sink_signature(sink)),
                     remediation: Some(remediation.to_string()),
+                    ..Default::default()
                 });
                 continue;
             }
@@ -436,6 +616,7 @@ impl SastScanner {
                     line: line_num,
                     matched_sink: Some(sanitize_sink_signature(sink)),
                     remediation: Some(remediation.to_string()),
+                    ..Default::default()
                 });
                 continue;
             }
@@ -454,6 +635,7 @@ impl SastScanner {
                     line: line_num,
                     matched_sink: Some(sanitize_sink_signature(sink)),
                     remediation: Some(remediation.to_string()),
+                    ..Default::default()
                 });
                 continue;
             }
@@ -470,6 +652,7 @@ impl SastScanner {
                     line: line_num,
                     matched_sink: Some(sanitize_sink_signature(sink)),
                     remediation: Some(remediation.to_string()),
+                    ..Default::default()
                 });
                 continue;
             }
@@ -486,6 +669,7 @@ impl SastScanner {
                     line: line_num,
                     matched_sink: Some(sanitize_sink_signature(sink)),
                     remediation: Some(remediation.to_string()),
+                    ..Default::default()
                 });
                 continue;
             }
@@ -504,8 +688,32 @@ impl SastScanner {
                     line: line_num,
                     matched_sink: Some(sanitize_sink_signature(sink)),
                     remediation: Some(remediation.to_string()),
+                    ..Default::default()
+                });
+                continue;
+            }
+
+            // 10. VEXA-SAST-011: Unsafe Archive Extraction / Zip Slip & Zip Bomb (CWE-22 / CWE-409)
+            if ext == "py" && trimmed.contains(".extractall(") {
+                findings.push(CodeFinding {
+                    rule_id: "VEXA-SAST-011".to_string(),
+                    category: "SAST".to_string(),
+                    severity: "MEDIUM".to_string(),
+                    title: "Unsafe Archive Extraction via extractall()".to_string(),
+                    cwe: Some("CWE-409".to_string()),
+                    file_path: rel_path.clone(),
+                    line: line_num,
+                    matched_sink: Some(sanitize_sink_signature("archive.extractall(...)")),
+                    remediation: Some(
+                        "Validate member paths against the extraction root and enforce per-entry and aggregate byte budgets before extracting."
+                            .to_string(),
+                    ),
+                    ..Default::default()
                 });
             }
+        }
+        for finding in findings.iter_mut() {
+            enrich_code_finding(finding);
         }
     }
 
@@ -788,9 +996,9 @@ impl SastScanner {
 
     fn detect_sql_injection(line: &str) -> Option<(&'static str, &'static str)> {
         let lower = line.to_lowercase();
-        let has_sql_keyword = lower.contains("select ")
+        let has_sql_keyword = (lower.contains("select ") && lower.contains(" from "))
             || lower.contains("insert into ")
-            || lower.contains("update ")
+            || (lower.contains("update ") && lower.contains(" set "))
             || lower.contains("delete from ");
 
         if has_sql_keyword {
@@ -1411,6 +1619,47 @@ func run(db *sql.DB, userInput string) {
                 .any(|f| f.file_path == "train.ipynb" && f.rule_id == "VEXA-SAST-003"),
             "Expected .ipynb code cell pickle.loads to trigger VEXA-SAST-003"
         );
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_cross_os_test_mock_path_and_enrichment_and_extractall() {
+        assert!(is_test_or_mock_path(r"backend\tests\secret_test.py"));
+        assert!(is_test_or_mock_path("frontend/services/mockData.ts"));
+        assert!(is_test_or_mock_path("frontend/components/Documentation.tsx"));
+        assert!(is_test_or_mock_path("frontend/components/AIRemediationMockup.tsx"));
+        assert!(!is_test_or_mock_path("backend/app/services/orchestrator.py"));
+
+        // English prose containing "update " + "+" must not trigger SQL injection
+        assert!(SastScanner::detect_sql_injection("msg = \"Update config: \" + name").is_none());
+        // Real SQL query with interpolation must still trigger
+        assert!(SastScanner::detect_sql_injection(
+            "cursor.execute(f\"SELECT id FROM users WHERE name = '{user}'\")"
+        )
+        .is_some());
+
+        let temp_dir = std::env::temp_dir().join("vexa_sast_enrichment_test");
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(temp_dir.join("backend/app")).unwrap();
+        fs::write(
+            temp_dir.join("backend/app/storage.py"),
+            "import zipfile\ndef extract(zf, dst):\n    zf.extractall(dst)\n",
+        )
+        .unwrap();
+
+        let findings = SastScanner::scan_workspace(&temp_dir);
+        let extract_finding = findings
+            .iter()
+            .find(|f| f.rule_id == "VEXA-SAST-011")
+            .expect("Expected VEXA-SAST-011 for zipfile.extractall");
+        assert_eq!(extract_finding.cwe.as_deref(), Some("CWE-409"));
+        assert!(!extract_finding.is_test_or_mock);
+        assert_eq!(extract_finding.confidence.as_deref(), Some("HIGH"));
+        assert_eq!(extract_finding.reachability.as_deref(), Some("External"));
+        assert_eq!(extract_finding.exploitability.as_deref(), Some("Trivial"));
+        assert!(extract_finding.impact.is_some());
+        assert!(extract_finding.evidence.is_some());
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

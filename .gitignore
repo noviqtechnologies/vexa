@@ -43,6 +43,7 @@ outputs/
 completed/
 npm/*
 !npm/vexa/
+/internal/
 
 # IDEs & Editors
 .vscode/
