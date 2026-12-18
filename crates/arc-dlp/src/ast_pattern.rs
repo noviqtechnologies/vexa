@@ -301,7 +301,7 @@ impl AstPatternEngine {
                             category: AstPatternCategory::PlaintextCredentialToken,
                             rule_id: "ARC-AST-001".to_string(),
                             line_number: get_line_num(),
-                            snippet: m.as_str().to_string(),
+                            snippet: mask_credential_snippet(m.as_str()),
                             explanation: "Plaintext AWS Access Key ID detected in code.".to_string(),
                             safe_alternative: "Load AWS credentials from AWS_ACCESS_KEY_ID environment variable or ~/.aws/credentials.".to_string(),
                         }));
@@ -310,7 +310,7 @@ impl AstPatternEngine {
                             category: AstPatternCategory::PlaintextCredentialToken,
                             rule_id: "ARC-AST-001".to_string(),
                             line_number: get_line_num(),
-                            snippet: m.as_str().to_string(),
+                            snippet: mask_credential_snippet(m.as_str()),
                             explanation: "Plaintext GitHub Personal Access Token detected in code.".to_string(),
                             safe_alternative: "Read tokens from GITHUB_TOKEN environment variable rather than hardcoding.".to_string(),
                         }));
@@ -319,7 +319,7 @@ impl AstPatternEngine {
                             category: AstPatternCategory::PlaintextCredentialToken,
                             rule_id: "ARC-AST-001".to_string(),
                             line_number: get_line_num(),
-                            snippet: m.as_str().to_string(),
+                            snippet: mask_credential_snippet(m.as_str()),
                             explanation: "Plaintext Stripe Live API key detected in code.".to_string(),
                             safe_alternative: "Read Stripe credentials from STRIPE_SECRET_KEY environment variable.".to_string(),
                         }));
@@ -331,7 +331,7 @@ impl AstPatternEngine {
                                 category: AstPatternCategory::PlaintextCredentialToken,
                                 rule_id: "ARC-AST-001".to_string(),
                                 line_number: get_line_num(),
-                                snippet: m.as_str().to_string(),
+                                snippet: mask_credential_snippet(m.as_str()),
                                 explanation: "Plaintext OpenAI API key detected in code."
                                     .to_string(),
                                 safe_alternative:
@@ -449,6 +449,17 @@ fn ceil_char_boundary(s: &str, mut idx: usize) -> usize {
         idx += 1;
     }
     idx
+}
+
+/// Redacts raw credential values so denial explanations and logs never leak secrets (CWE-532).
+fn mask_credential_snippet(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    if chars.len() <= 8 {
+        return "[REDACTED]".to_string();
+    }
+    let prefix: String = chars[..4].iter().collect();
+    let suffix: String = chars[chars.len() - 4..].iter().collect();
+    format!("{prefix}...{suffix}")
 }
 
 #[cfg(test)]

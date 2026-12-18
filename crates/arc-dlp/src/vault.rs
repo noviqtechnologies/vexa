@@ -21,11 +21,10 @@ struct SessionVaultData {
 
 impl Drop for SessionVaultData {
     fn drop(&mut self) {
-        // Volatile zeroization of raw secret memory buffers to prevent secret lingering in heap
+        use zeroize::Zeroize;
+        // Volatile zeroization of raw secret memory buffers to prevent secret lingering in heap (CWE-14)
         for bytes in self.tokens.values_mut() {
-            for b in bytes.iter_mut() {
-                *b = 0;
-            }
+            bytes.zeroize();
         }
     }
 }

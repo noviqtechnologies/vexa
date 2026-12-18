@@ -131,28 +131,42 @@ impl FirewallWrapper {
                 );
                 let _ = graph.add_edge(&graph.root_node_id.clone(), &node_id);
 
-                if let Ok(scan_res) = scanner.scan_graph(&graph).await {
-                    for v in scan_res.vulnerabilities {
-                        if vexa_core::malware::is_malicious_advisory_id(&v.id) {
-                            blocked_reasons.push(format!(
-                                "[MALICIOUS PACKAGE] OpenSSF Malware Advisory {} in {}@{}: {}",
-                                v.id, pkg.name, ver, v.title
-                            ));
+                match scanner.scan_graph(&graph).await {
+                    Ok(scan_res) => {
+                        if scan_res.scan_status == crate::types::ScanStatus::Incomplete {
+                            eprintln!(
+                                "⚠️  [Vexa Firewall] Advisory database unreachable while checking {}@{}; scan INCOMPLETE.",
+                                pkg.name, ver
+                            );
                         }
-                        if v.severity.level == SeverityLevel::Critical {
-                            blocked_reasons.push(format!(
-                                "[CRITICAL VULNERABILITY] {} in {}@{}: {}",
-                                v.id, pkg.name, ver, v.title
-                            ));
-                        }
-                        if let Some(cve) = &v.cve {
-                            if kev_catalog.is_kev(cve) {
+                        for v in scan_res.vulnerabilities {
+                            if vexa_core::malware::is_malicious_advisory_id(&v.id) {
                                 blocked_reasons.push(format!(
-                                    "[CISA KEV EXPLOITED] Known exploited vulnerability {} in {}@{}",
-                                    cve, pkg.name, ver
+                                    "[MALICIOUS PACKAGE] OpenSSF Malware Advisory {} in {}@{}: {}",
+                                    v.id, pkg.name, ver, v.title
                                 ));
                             }
+                            if v.severity.level == SeverityLevel::Critical {
+                                blocked_reasons.push(format!(
+                                    "[CRITICAL VULNERABILITY] {} in {}@{}: {}",
+                                    v.id, pkg.name, ver, v.title
+                                ));
+                            }
+                            if let Some(cve) = &v.cve {
+                                if kev_catalog.is_kev(cve) {
+                                    blocked_reasons.push(format!(
+                                        "[CISA KEV EXPLOITED] Known exploited vulnerability {} in {}@{}",
+                                        cve, pkg.name, ver
+                                    ));
+                                }
+                            }
                         }
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "⚠️  [Vexa Firewall] Advisory check failed for {}@{}: {}",
+                            pkg.name, ver, e
+                        );
                     }
                 }
 

@@ -5,7 +5,7 @@
 //! or non-call string literals without requiring C-based `tree-sitter` parsers.
 
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{CallExpression, NewExpression, StringLiteral, TemplateLiteral};
+use oxc_ast::ast::{CallExpression, JSXText, NewExpression, StringLiteral, TemplateLiteral};
 use oxc_ast_visit::{walk, Visit};
 use oxc_parser::{ParseOptions, Parser};
 use oxc_span::SourceType;
@@ -32,7 +32,11 @@ pub fn detect_language(path: Option<&Path>, content: &str) -> AstContextLang {
             }
         }
     }
-    let head = &content[..content.len().min(4096)];
+    let mut head_end = content.len().min(4096);
+    while head_end > 0 && !content.is_char_boundary(head_end) {
+        head_end -= 1;
+    }
+    let head = &content[..head_end];
     if head.contains("def ")
         || head.contains("os.system")
         || head.contains("subprocess.")
@@ -77,6 +81,7 @@ pub fn offset_allows_match(
 struct JsOffsetVisitor {
     offset: usize,
     in_string_literal: bool,
+    in_jsx_text: bool,
     in_call: bool,
 }
 
@@ -92,6 +97,12 @@ impl<'a> Visit<'a> for JsOffsetVisitor {
             self.in_string_literal = true;
         }
         walk::walk_template_literal(self, it);
+    }
+
+    fn visit_jsx_text(&mut self, it: &JSXText<'a>) {
+        if (it.span.start as usize) <= self.offset && self.offset < (it.span.end as usize) {
+            self.in_jsx_text = true;
+        }
     }
 
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
@@ -139,9 +150,14 @@ fn js_offset_allows_match(
     let mut visitor = JsOffsetVisitor {
         offset: byte_offset,
         in_string_literal: false,
+        in_jsx_text: false,
         in_call: false,
     };
     visitor.visit_program(&ret.program);
+
+    if visitor.in_jsx_text && matches!(category_group, 1..=3) {
+        return false;
+    }
 
     eval_category_rules(
         category_group,
@@ -427,5 +443,30 @@ mod tests {
             1
         ));
         assert!(offset_allows_match(AstContextLang::Python, py, code_off, 1));
+    }
+
+    #[test]
+    fn jsx_text_and_crlf_are_filtered_for_sast_groups() {
+        let tsx = "export function Docs() {\r\n  return (\r\n    <pre>\r\n      cursor.execute(f\"SELECT * FROM users WHERE id = {id}\")\r\n      eval(userInput)\r\n    </pre>\r\n  );\r\n}\r\n";
+        let sql_off = tsx.find("SELECT").unwrap();
+        let eval_off = tsx.find("eval").unwrap();
+        assert!(!offset_allows_match(
+            AstContextLang::TypeScript,
+            tsx,
+            sql_off,
+            1
+        ));
+        assert!(!offset_allows_match(
+            AstContextLang::TypeScript,
+            tsx,
+            eval_off,
+            2
+        ));
+        assert!(!offset_allows_match(
+            AstContextLang::TypeScript,
+            tsx,
+            eval_off,
+            3
+        ));
     }
 }

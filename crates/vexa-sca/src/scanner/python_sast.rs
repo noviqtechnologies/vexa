@@ -815,6 +815,62 @@ impl<'a> PySastVisitor<'a> {
                 "archive.extractall(...)",
                 "Validate member paths against the extraction root and enforce per-entry and aggregate byte budgets before extracting.",
             );
+            return;
+        }
+
+        // 11. VEXA-SAST-005: Server-Side HTML/PDF XSS via Unescaped Markup (CWE-79)
+        if matches!(
+            last,
+            "HTMLResponse" | "Markup" | "render_template_string" | "CreatePDF"
+        ) || joined == "pisa.CreatePDF"
+        {
+            if let Some(first_arg) = call.args.first() {
+                let is_dynamic_or_tainted = self.is_dynamic_expr(first_arg)
+                    || self.is_tainted_expr(first_arg)
+                    || (last == "CreatePDF" && Self::is_str_const(first_arg).is_none());
+                if is_dynamic_or_tainted && Self::is_str_const(first_arg).is_none() {
+                    let sink = if last == "CreatePDF" {
+                        "pisa.CreatePDF(unescaped_html, ...)"
+                    } else {
+                        "HTMLResponse(unescaped_html)"
+                    };
+                    self.add_finding(
+                        "VEXA-SAST-005",
+                        "HIGH",
+                        "Cross-Site Scripting (XSS) via Raw DOM/HTML Injection",
+                        Some("CWE-79"),
+                        line,
+                        sink,
+                        "HTML-escape all dynamic fields (e.g., html.escape) or use an auto-escaping template engine before rendering HTML/PDF.",
+                    );
+                    return;
+                }
+            }
+        }
+
+        // 12. VEXA-SAST-012: Hard-coded Cryptographic/Signing Fallback Secret (CWE-321)
+        if matches!(joined.as_str(), "os.getenv" | "os.environ.get") {
+            if let Some(env_name) = call.args.first().and_then(Self::is_str_const) {
+                if is_sensitive_python_secret_env(env_name) {
+                    let fallback = call
+                        .args
+                        .get(1)
+                        .or_else(|| self.kw_arg(call, "default"))
+                        .and_then(Self::is_str_const);
+                    if fallback.is_some_and(|s| !s.trim().is_empty()) {
+                        let sink = format!("{joined}(\"{env_name}\", \"<hardcoded>\")");
+                        self.add_finding(
+                            "VEXA-SAST-012",
+                            "MEDIUM",
+                            "Use of Hard-coded Cryptographic/Signing Fallback Secret",
+                            Some("CWE-321"),
+                            line,
+                            &sink,
+                            "Require a deployment-provided signing secret and fail startup if missing instead of falling back to a hardcoded value.",
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -1066,6 +1122,22 @@ fn collect_string_literals(expr: &Expr, out: &mut String) {
     }
 }
 
+fn is_sensitive_python_secret_env(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "SECRET_KEY"
+            | "JWT_SECRET"
+            | "JWT_SECRET_KEY"
+            | "SIGNING_KEY"
+            | "SESSION_SECRET"
+            | "TOKEN_SECRET"
+            | "API_SECRET"
+            | "AUTH_SECRET"
+            | "PRIVATE_KEY"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1125,5 +1197,39 @@ def chat(client):
         let ids: Vec<&str> = res.findings.iter().map(|f| f.rule_id.as_str()).collect();
         assert!(ids.contains(&"VEXA-SAST-003"), "ids={ids:?}");
         assert!(ids.contains(&"VEXA-SAST-010"), "ids={ids:?}");
+    }
+
+    #[test]
+    fn test_python_ast_detects_html_pdf_xss_fallback_secret_and_extractall() {
+        let py = r#"
+import os
+import zipfile
+from xhtml2pdf import pisa
+from fastapi.responses import HTMLResponse
+
+SECRET_KEY = os.getenv("SECRET_KEY", "insecure-dev-fallback-key")
+
+def render_report(filename, out):
+    html = f"<h1>{filename}</h1>"
+    pisa.CreatePDF(html, dest=out)
+    return HTMLResponse(f"<p>{filename}</p>")
+
+def unpack(zf, dest):
+    zf.extractall(dest)
+"#;
+        let res = scan_python_ast("backend/app/services/reports.py", py);
+        let ids: Vec<&str> = res.findings.iter().map(|f| f.rule_id.as_str()).collect();
+        assert!(
+            ids.contains(&"VEXA-SAST-012"),
+            "missing CWE-321 fallback secret: {ids:?}"
+        );
+        assert!(
+            ids.contains(&"VEXA-SAST-005"),
+            "missing CWE-79 HTML/PDF XSS: {ids:?}"
+        );
+        assert!(
+            ids.contains(&"VEXA-SAST-011"),
+            "missing CWE-409 extractall: {ids:?}"
+        );
     }
 }

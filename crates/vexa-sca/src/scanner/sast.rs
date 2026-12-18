@@ -93,18 +93,20 @@ pub fn is_test_or_mock_path(rel_path: &str) -> bool {
 
 /// Populate `impact`, `reachability`, `exploitability`, `confidence`, `evidence`, and
 /// `is_test_or_mock` uniformly for any `CodeFinding` (SAST, SECRET, or SUPPLY_CHAIN).
+/// Epistemic honesty invariant: NEVER claim `External` reachability, `Trivial` exploitability,
+/// or `HIGH` confidence on a single-file static sink match without a verified entrypoint trace.
 pub fn enrich_code_finding(finding: &mut CodeFinding) {
     finding.is_test_or_mock = is_test_or_mock_path(&finding.file_path);
 
     if finding.confidence.is_none() {
-        finding.confidence = Some(
-            if finding.is_test_or_mock {
-                "LOW"
-            } else {
-                "HIGH"
-            }
-            .to_string(),
-        );
+        let conf = if finding.is_test_or_mock {
+            "LOW"
+        } else if finding.category == "SECRET" || !finding.trace_steps.is_empty() {
+            "HIGH"
+        } else {
+            "MEDIUM"
+        };
+        finding.confidence = Some(conf.to_string());
     }
 
     if finding.is_test_or_mock
@@ -115,6 +117,19 @@ pub fn enrich_code_finding(finding: &mut CodeFinding) {
     {
         finding.assumptions.push(
             "Located in a test, mock, or documentation path; dismiss if unreachable in production."
+                .to_string(),
+        );
+    }
+
+    if finding.category == "SAST"
+        && finding.trace_steps.is_empty()
+        && !finding
+            .assumptions
+            .iter()
+            .any(|a| a.contains("single-file static sink analysis"))
+    {
+        finding.assumptions.push(
+            "Detected via single-file static sink analysis; verify whether untrusted input reaches this sink in your deployment."
                 .to_string(),
         );
     }
@@ -130,6 +145,7 @@ pub fn enrich_code_finding(finding: &mut CodeFinding) {
             "CWE-918" => "Attacker can force the server to send requests to internal or metadata endpoints.",
             "CWE-94" | "CWE-95" => "Attacker can execute arbitrary code in the application runtime.",
             "CWE-295" => "Disabled TLS validation exposes traffic to man-in-the-middle interception.",
+            "CWE-321" => "Hardcoded cryptographic/signing fallback key allows attackers to forge tokens or bypass authentication.",
             "CWE-327" => "Weak cryptographic hash increases collision and credential-cracking risk.",
             "CWE-798" => "Exposed credential allows unauthorized access to cloud or API infrastructure.",
             "CWE-409" => "Unbounded archive extraction can exhaust disk or memory (Denial of Service).",
@@ -142,22 +158,21 @@ pub fn enrich_code_finding(finding: &mut CodeFinding) {
     }
 
     if finding.reachability.is_none() {
-        finding.reachability = Some(
-            if finding.is_test_or_mock {
-                "Internal"
-            } else {
-                "External"
-            }
-            .to_string(),
-        );
+        let reach = if finding.is_test_or_mock {
+            "Internal"
+        } else if !finding.trace_steps.is_empty() {
+            "Traced"
+        } else {
+            "Unverified"
+        };
+        finding.reachability = Some(reach.to_string());
     }
 
     if finding.exploitability.is_none() {
-        let exploitability = match finding.rule_id.as_str() {
-            "VEXA-SAST-001" | "VEXA-SAST-002" | "VEXA-SAST-003" | "VEXA-SAST-008"
-            | "VEXA-SAST-011" => "Trivial",
-            _ if finding.category == "SECRET" => "Trivial",
-            _ => "Moderate",
+        let exploitability = if finding.category == "SECRET" {
+            "Direct"
+        } else {
+            "Unverified"
         };
         finding.exploitability = Some(exploitability.to_string());
     }
@@ -171,16 +186,24 @@ pub fn enrich_code_finding(finding: &mut CodeFinding) {
             "Validate untrusted inputs and use parameterized or safe APIs.".to_string()
         });
         let source = if finding.category == "SECRET" {
-            format!("Hardcoded credential literal in {}", finding.file_path)
+            format!(
+                "Hardcoded credential literal in {}:{}",
+                finding.file_path, finding.line
+            )
         } else if !finding.trace_steps.is_empty() {
             finding
                 .trace_steps
                 .first()
                 .map(|s| format!("{} ({}:{})", s.summary, s.file_path, s.line))
-                .unwrap_or_else(|| format!("Input reaching {}:{}", finding.file_path, finding.line))
+                .unwrap_or_else(|| {
+                    format!(
+                        "Unverified (static sink match at {}:{}; no cross-file entrypoint trace)",
+                        finding.file_path, finding.line
+                    )
+                })
         } else {
             format!(
-                "Input or expression at {}:{}",
+                "Unverified (static sink match at {}:{}; no cross-file entrypoint trace)",
                 finding.file_path, finding.line
             )
         };
@@ -383,7 +406,19 @@ impl SastScanner {
 
         let is_supported = matches!(
             ext.as_str(),
-            "py" | "ipynb" | "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "go" | "rs" | "java"
+            "py" | "ipynb"
+                | "js"
+                | "jsx"
+                | "ts"
+                | "tsx"
+                | "mjs"
+                | "cjs"
+                | "go"
+                | "rs"
+                | "java"
+                | "ps1"
+                | "sh"
+                | "bash"
         );
         if !is_supported {
             return;
@@ -451,12 +486,17 @@ impl SastScanner {
         let mut ast_covered_lines = std::collections::HashSet::new();
         if let Some(st) = crate::reachability::js_ast_analyzer::source_type_for_path(file_path) {
             let ast_res = crate::scanner::js_sast::scan_js_ts_ast(&rel_path, &content, st);
-            if ast_res.parse_failed {
-                if let Some(err) = ast_res.parse_error {
-                    coverage
-                        .limits_hit
-                        .push(format!("sast_js_ast_parse_error in {}: {}", rel_path, err));
+            if !ast_res.parse_failed {
+                findings.extend(ast_res.findings);
+                for finding in findings.iter_mut() {
+                    enrich_code_finding(finding);
                 }
+                return;
+            }
+            if let Some(err) = ast_res.parse_error {
+                coverage
+                    .limits_hit
+                    .push(format!("sast_js_ast_parse_error in {}: {}", rel_path, err));
             }
             for f in ast_res.findings {
                 ast_covered_lines.insert(f.line);
@@ -563,17 +603,21 @@ impl SastScanner {
             }
 
             // 4. VEXA-SAST-004: SQL Injection via String Interpolation or Multi-Line Tainted Query (CWE-89)
-            if let Some((sink, remediation)) = Self::detect_sql_injection(trimmed) {
+            if let Some((sink, remediation)) = Self::detect_sql_injection(&ext, trimmed) {
                 // Check if this line assigns a tainted SQL query variable that is consumed by a sink on a later line
                 if let Some((lhs_var, _)) = Self::split_var_assignment(trimmed) {
-                    if !Self::is_sql_execution_sink_line(trimmed)
-                        && all_lines[idx + 1..]
+                    if !Self::is_sql_execution_sink_line(trimmed) {
+                        if all_lines[idx + 1..]
                             .iter()
                             .any(|later| Self::is_sql_sink_using_var(later.trim(), lhs_var))
-                    {
-                        tainted_sql_vars.insert(lhs_var.to_string());
+                        {
+                            tainted_sql_vars.insert(lhs_var.to_string());
+                        }
+                        // Never emit SQLi on a standalone string assignment that does not flow into a SQL sink
                         continue;
                     }
+                } else if !Self::is_sql_execution_sink_line(trimmed) {
+                    continue;
                 }
                 findings.push(CodeFinding {
                     rule_id: "VEXA-SAST-004".to_string(),
@@ -713,6 +757,27 @@ impl SastScanner {
                     ),
                     ..Default::default()
                 });
+                continue;
+            }
+
+            // 11. VEXA-SAST-012 / VEXA-SAST-013: Hardcoded signing secrets & plaintext passwords in ops scripts (.ps1/.sh/.bash)
+            if matches!(ext.as_str(), "ps1" | "sh" | "bash") {
+                if let Some((rule_id, title, cwe, sink, remediation)) =
+                    Self::detect_script_hardcoded_credential(trimmed)
+                {
+                    findings.push(CodeFinding {
+                        rule_id: rule_id.to_string(),
+                        category: "SAST".to_string(),
+                        severity: "MEDIUM".to_string(),
+                        title: title.to_string(),
+                        cwe: Some(cwe.to_string()),
+                        file_path: rel_path.clone(),
+                        line: line_num,
+                        matched_sink: Some(sanitize_sink_signature(sink)),
+                        remediation: Some(remediation.to_string()),
+                        ..Default::default()
+                    });
+                }
             }
         }
         for finding in findings.iter_mut() {
@@ -997,7 +1062,7 @@ impl SastScanner {
         None
     }
 
-    fn detect_sql_injection(line: &str) -> Option<(&'static str, &'static str)> {
+    fn detect_sql_injection(ext: &str, line: &str) -> Option<(&'static str, &'static str)> {
         let lower = line.to_lowercase();
         let has_sql_keyword = (lower.contains("select ") && lower.contains(" from "))
             || lower.contains("insert into ")
@@ -1007,20 +1072,22 @@ impl SastScanner {
         if has_sql_keyword {
             let is_query_sink = Self::is_sql_execution_sink_line(line);
 
-            let has_python_fstring = lower.contains(".execute(f\"")
-                || lower.contains(".execute(f'")
-                || ((lower.contains("f\"select ")
-                    || lower.contains("f'select ")
-                    || lower.contains("f\"insert ")
-                    || lower.contains("f'insert ")
-                    || lower.contains("f\"update ")
-                    || lower.contains("f'update ")
-                    || lower.contains("f\"delete ")
-                    || lower.contains("f'delete "))
-                    && line.contains('{')
-                    && line.contains('}'));
-            let has_go_sprintf = lower.contains("fmt.sprintf(");
-            let has_template_interp = line.contains("${");
+            let has_python_fstring = ext == "py"
+                && (lower.contains(".execute(f\"")
+                    || lower.contains(".execute(f'")
+                    || ((lower.contains("f\"select ")
+                        || lower.contains("f'select ")
+                        || lower.contains("f\"insert ")
+                        || lower.contains("f'insert ")
+                        || lower.contains("f\"update ")
+                        || lower.contains("f'update ")
+                        || lower.contains("f\"delete ")
+                        || lower.contains("f'delete "))
+                        && line.contains('{')
+                        && line.contains('}')));
+            let has_go_sprintf = ext == "go" && lower.contains("fmt.sprintf(");
+            let has_template_interp =
+                matches!(ext, "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs") && line.contains("${");
             let has_concat = line.contains('+');
 
             let has_unparameterized_str = lower.contains("\"select")
@@ -1033,7 +1100,8 @@ impl SastScanner {
                 || lower.contains("\"delete")
                 || lower.contains("'delete");
 
-            let has_py_format = has_unparameterized_str
+            let has_py_format = ext == "py"
+                && has_unparameterized_str
                 && (lower.contains(".format(")
                     || ((lower.contains("%s") || lower.contains("%d")) && line.contains(" % ")));
 
@@ -1043,9 +1111,10 @@ impl SastScanner {
                 || (is_query_sink && (has_template_interp || has_concat))
                 || (has_unparameterized_str && (has_template_interp || has_concat))
             {
-                let sink = if lower.contains("cursor.execute(")
-                    || lower.contains("f\"select")
-                    || lower.contains("f'select")
+                let sink = if ext == "py"
+                    && (lower.contains("cursor.execute(")
+                        || lower.contains("f\"select")
+                        || lower.contains("f'select"))
                 {
                     "cursor.execute(f\"SELECT ...\")"
                 } else {
@@ -1309,26 +1378,116 @@ impl SastScanner {
         if ext == "rs" {
             return None;
         }
-        if line.contains("hashlib.md5(")
-            || line.contains("createHash('md5')")
-            || line.contains("createHash(\"md5\")")
-            || line.contains("md5.New()")
-            || line.contains("md5.Sum(")
+        let is_js = matches!(ext, "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs");
+        if (ext == "py" && line.contains("hashlib.md5("))
+            || (is_js
+                && (line.contains("createHash('md5')") || line.contains("createHash(\"md5\")")))
+            || (ext == "go" && (line.contains("md5.New()") || line.contains("md5.Sum(")))
         {
             return Some((
-                "md5.New() / hashlib.md5(...)",
+                if ext == "py" {
+                    "hashlib.md5(...)"
+                } else if ext == "go" {
+                    "md5.New()"
+                } else {
+                    "crypto.createHash('md5')"
+                },
                 "Replace MD5 with SHA-256 (crypto/sha256) or Argon2/bcrypt for password hashing.",
             ));
         }
-        if line.contains("hashlib.sha1(")
-            || line.contains("createHash('sha1')")
-            || line.contains("createHash(\"sha1\")")
-            || line.contains("sha1.New()")
-            || line.contains("sha1.Sum(")
+        if (ext == "py" && line.contains("hashlib.sha1("))
+            || (is_js
+                && (line.contains("createHash('sha1')") || line.contains("createHash(\"sha1\")")))
+            || (ext == "go" && (line.contains("sha1.New()") || line.contains("sha1.Sum(")))
         {
             return Some((
-                "sha1.New() / hashlib.sha1(...)",
+                if ext == "py" {
+                    "hashlib.sha1(...)"
+                } else if ext == "go" {
+                    "sha1.New()"
+                } else {
+                    "crypto.createHash('sha1')"
+                },
                 "Replace SHA-1 with SHA-256 (crypto/sha256) for collision-resistant cryptographic hashing.",
+            ));
+        }
+        None
+    }
+
+    fn detect_script_hardcoded_credential(
+        line: &str,
+    ) -> Option<(
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+    )> {
+        let eq_idx = line.find('=')?;
+        let lhs = line[..eq_idx].trim();
+        let rhs = line[eq_idx + 1..].trim().trim_end_matches(';').trim();
+        let quoted_val = if (rhs.starts_with('"') && rhs.ends_with('"') && rhs.len() >= 2)
+            || (rhs.starts_with('\'') && rhs.ends_with('\'') && rhs.len() >= 2)
+        {
+            &rhs[1..rhs.len() - 1]
+        } else {
+            return None;
+        };
+        let val_trimmed = quoted_val.trim();
+        if val_trimmed.len() < 4
+            || val_trimmed.starts_with('$')
+            || val_trimmed.contains("${")
+            || val_trimmed.contains("$(")
+            || val_trimmed.contains("$env:")
+            || val_trimmed.starts_with('<')
+        {
+            return None;
+        }
+        let val_upper = val_trimmed.to_ascii_uppercase();
+        if val_upper.contains("YOUR_")
+            || val_upper.contains("REPLACE_ME")
+            || val_upper.contains("EXAMPLE")
+            || val_upper.contains("PLACEHOLDER")
+        {
+            return None;
+        }
+        let lhs_norm = lhs
+            .trim_start_matches("export ")
+            .trim_start_matches("local ")
+            .trim_start_matches('$')
+            .trim_matches(['"', '\''])
+            .to_ascii_uppercase();
+        if matches!(
+            lhs_norm.as_str(),
+            "SECRET_KEY"
+                | "JWT_SECRET"
+                | "JWT_SECRET_KEY"
+                | "SIGNING_KEY"
+                | "SESSION_SECRET"
+                | "TOKEN_SECRET"
+                | "AUTH_SECRET"
+                | "PRIVATE_KEY"
+        ) || lhs_norm.ends_with("_SECRET_KEY")
+            || lhs_norm.ends_with("_SIGNING_KEY")
+        {
+            return Some((
+                "VEXA-SAST-012",
+                "Use of Hard-coded Cryptographic/Signing Key in Deployment Script",
+                "CWE-321",
+                "SECRET_KEY=\"<hardcoded>\"",
+                "Generate a cryptographically random signing key at provisioning time or load it from a secret manager instead of hardcoding a fixed literal.",
+            ));
+        }
+        if lhs_norm == "PASSWORD"
+            || lhs_norm.ends_with("_PASSWORD")
+            || lhs_norm.ends_with("PASSWORD")
+        {
+            return Some((
+                "VEXA-SAST-013",
+                "Use of Hard-coded Plaintext Password in Script",
+                "CWE-798",
+                "PASSWORD=\"<hardcoded>\"",
+                "Prompt securely (e.g., Read-Host -AsSecureString) or generate a unique random credential instead of embedding a fixed password in scripts.",
             ));
         }
         None
@@ -1641,12 +1800,21 @@ func run(db *sql.DB, userInput string) {
         ));
 
         // English prose containing "update " + "+" must not trigger SQL injection
-        assert!(SastScanner::detect_sql_injection("msg = \"Update config: \" + name").is_none());
+        assert!(
+            SastScanner::detect_sql_injection("py", "msg = \"Update config: \" + name").is_none()
+        );
         // Real SQL query with interpolation must still trigger
         assert!(SastScanner::detect_sql_injection(
+            "py",
             "cursor.execute(f\"SELECT id FROM users WHERE name = '{user}'\")"
         )
         .is_some());
+        // Python f-string SQL must not match in TSX files
+        assert!(SastScanner::detect_sql_injection(
+            "tsx",
+            "cursor.execute(f\"SELECT id FROM users WHERE name = '{user}'\")"
+        )
+        .is_none());
 
         let temp_dir = std::env::temp_dir().join("vexa_sast_enrichment_test");
         let _ = fs::remove_dir_all(&temp_dir);
@@ -1664,11 +1832,61 @@ func run(db *sql.DB, userInput string) {
             .expect("Expected VEXA-SAST-011 for zipfile.extractall");
         assert_eq!(extract_finding.cwe.as_deref(), Some("CWE-409"));
         assert!(!extract_finding.is_test_or_mock);
-        assert_eq!(extract_finding.confidence.as_deref(), Some("HIGH"));
-        assert_eq!(extract_finding.reachability.as_deref(), Some("External"));
-        assert_eq!(extract_finding.exploitability.as_deref(), Some("Trivial"));
+        assert_eq!(extract_finding.confidence.as_deref(), Some("MEDIUM"));
+        assert_eq!(extract_finding.reachability.as_deref(), Some("Unverified"));
+        assert_eq!(
+            extract_finding.exploitability.as_deref(),
+            Some("Unverified")
+        );
+        assert!(extract_finding
+            .assumptions
+            .iter()
+            .any(|a| a.contains("single-file static sink analysis")));
         assert!(extract_finding.impact.is_some());
-        assert!(extract_finding.evidence.is_some());
+        assert!(extract_finding
+            .evidence
+            .as_ref()
+            .is_some_and(|e| e.source.starts_with("Unverified (")));
+
+        // Verify PowerShell & Shell deployment scripts catch hardcoded credentials without leaking literals
+        fs::write(
+            temp_dir.join("create-test-user.ps1"),
+            "$Password = \"TestPass123!\"\r\n$Safe = $env:USER_PASSWORD\r\n",
+        )
+        .unwrap();
+        fs::write(
+            temp_dir.join("deploy.ps1"),
+            "$SECRET_KEY = \"predictable-signing-key\"\r\n$JWT_SECRET = \"YOUR_SECRET\"\r\n",
+        )
+        .unwrap();
+        fs::write(
+            temp_dir.join("deploy.sh"),
+            "export JWT_SECRET=\"fixed-shell-key\"\nPASSWORD=\"${ADMIN_PASSWORD}\"\n",
+        )
+        .unwrap();
+        let script_findings = SastScanner::scan_workspace(&temp_dir);
+        let rules: Vec<(&str, &str)> = script_findings
+            .iter()
+            .map(|f| (f.file_path.as_str(), f.rule_id.as_str()))
+            .collect();
+        assert!(
+            rules.contains(&("create-test-user.ps1", "VEXA-SAST-013")),
+            "rules={rules:?}"
+        );
+        assert!(
+            rules.contains(&("deploy.ps1", "VEXA-SAST-012")),
+            "rules={rules:?}"
+        );
+        assert!(
+            rules.contains(&("deploy.sh", "VEXA-SAST-012")),
+            "rules={rules:?}"
+        );
+        // Must never leak raw password literal in matched_sink
+        assert!(script_findings.iter().all(|f| !f
+            .matched_sink
+            .as_deref()
+            .unwrap_or("")
+            .contains("TestPass123")));
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

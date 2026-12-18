@@ -142,11 +142,17 @@ pub fn format_html_report(
             .references
             .iter()
             .map(|r| {
-                format!(
-                    "<a href=\"{}\" target=\"_blank\" rel=\"noopener\" class=\"ref-link\">{}</a>",
-                    html_escape(r),
-                    html_escape(r)
-                )
+                let trimmed = r.trim();
+                let lower = trimmed.to_ascii_lowercase();
+                if lower.starts_with("https://") || lower.starts_with("http://") {
+                    format!(
+                        "<a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\" class=\"ref-link\">{}</a>",
+                        html_escape(trimmed),
+                        html_escape(trimmed)
+                    )
+                } else {
+                    format!("<span class=\"ref-link\">{}</span>", html_escape(trimmed))
+                }
             })
             .collect::<Vec<_>>()
             .join("");

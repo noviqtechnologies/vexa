@@ -331,12 +331,12 @@ Vexa SCA automatically identifies project manifests, lockfiles, and container im
 
 To ensure architectural transparency and prevent misleading claims, Vexa SCA establishes strict technical non-goals:
 
-1. **Not a SAST Engine (No Taint Analysis or Cross-File Dataflow)**:
-   Vexa SCA is a Software Composition Analysis (SCA) tool, not a Static Application Security Testing (SAST) tool. It analyzes manifests, upstream advisories, and direct import/script references. It does not perform interprocedural control-flow graphs, taint analysis, or dataflow propagation.
+1. **Not a Full Cross-File Taint Engine**:
+   Vexa SCA's core mission is Software Composition Analysis (SCA). When `--sast` is enabled, it performs fast, AST-backed intra-file sink detection (`oxc_parser` for JS/TS/JSX/TSX, `rustpython-parser` for Python, plus `.ps1`/`.sh`/`.bash` ops-script credential scanning, covering `VEXA-SAST-001`–`VEXA-SAST-013` with comment/docstring/JSX-text suppression, DOMPurify awareness, cross-OS LF/CRLF line mapping, and honest `Unverified` reachability/exploitability grading without fabricated `External`/`Trivial` claims). It does **not** perform full interprocedural cross-file control-flow graphs or whole-program taint propagation.
 2. **No Dynamic / Sandbox Malware Detonation**:
    Vexa SCA audits static dependency coordinates against public vulnerability databases (OSV.dev). It does not execute untrusted package `postinstall` hooks or detonate packages in a microVM or sandbox.
-3. **No Automated Exploitability Guarantees**:
-   The absence of an observed import statement in scanned first-party files is reported conservatively as `NO_REFERENCE_FOUND_WITHIN_SCOPE` or `UNKNOWN`. It is **never** a certificate of zero risk or non-exploitability (e.g. dynamic reflection, plugin architectures, or CLI invocation vectors).
+3. **No Automated Exploitability Guarantees & Epistemic Honesty**:
+   The absence of an observed import statement in scanned first-party files is reported conservatively as `NO_REFERENCE_FOUND_WITHIN_SCOPE` or `UNKNOWN`. It is **never** a certificate of zero risk or non-exploitability (e.g. dynamic reflection, plugin architectures, or CLI invocation vectors). Transient EPSS or OSV outages are never cached as `0.0%` or silently reported as `"clean"`; license inference never guesses `MIT` from generic package-name prefixes (`react-*`, `webpack-*`); secret scanning covers `.env*` and `.github/` with Slack `ok: true` verification and redacted DLP denial snippets; and MCP remediation is strictly confined to the workspace root.
 
 ---
 

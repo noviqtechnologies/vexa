@@ -265,7 +265,11 @@ impl McpServer {
                 match scanner.scan_graph(&graph).await {
                     Ok(scan_res) => {
                         let vulns = scan_res.vulnerabilities;
-                        if vulns.is_empty() {
+                        if scan_res.scan_status == crate::types::ScanStatus::Incomplete {
+                            out.push_str(
+                                "⚠️ **INCOMPLETE SCAN:** Advisory database was unreachable; cannot confirm package is clean.\n",
+                            );
+                        } else if vulns.is_empty() {
                             out.push_str(
                                 "✅ No known vulnerabilities found in public advisory databases.\n",
                             );
@@ -333,11 +337,15 @@ impl McpServer {
                         let mut out =
                             format!("### Vexa SCA Workspace Scan Results for '{}'\n\n", target);
                         out.push_str(&format!(
-                            "- **Ecosystem Manifest:** {:?}\n- **Scanned Packages:** {}\n- **Vulnerabilities Found:** {}\n",
+                            "- **Scan Status:** {:?}\n- **Ecosystem Manifest:** {:?}\n- **Scanned Packages:** {}\n- **Vulnerabilities Found:** {}\n",
+                            result.scan_result.scan_status,
                             result.manifest_type,
                             result.scan_result.scanned_packages_count,
                             result.scan_result.vulnerabilities.len()
                         ));
+                        if result.scan_result.scan_status == crate::types::ScanStatus::Incomplete {
+                            out.push_str("\n⚠️ **Warning:** Advisory lookup was incomplete; results may be partial.\n");
+                        }
 
                         if !result.scan_result.vulnerabilities.is_empty() {
                             out.push_str("\n| Severity | Package | Vulnerability | Reachability | Call Site | Fixed In |\n| :--- | :--- | :--- | :--- | :--- | :--- |\n");
@@ -451,6 +459,24 @@ impl McpServer {
                 } else {
                     &path
                 };
+
+                // Confine manifest remediation strictly inside the current working directory (CWE-22)
+                let Ok(cwd) = std::env::current_dir().and_then(|p| p.canonicalize()) else {
+                    return "Error: unable to resolve workspace root for path confinement"
+                        .to_string();
+                };
+                let Ok(canonical_dir) = dir.canonicalize() else {
+                    return format!(
+                        "Error: manifest directory does not exist: {}",
+                        dir.display()
+                    );
+                };
+                if !canonical_dir.starts_with(&cwd) {
+                    return format!(
+                        "Error: refused to modify manifest outside workspace root ({})",
+                        cwd.display()
+                    );
+                }
 
                 let action = RemediationAction {
                     package: pkg.to_string(),

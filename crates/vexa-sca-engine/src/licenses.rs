@@ -1,4 +1,4 @@
-﻿#![forbid(unsafe_code)]
+#![forbid(unsafe_code)]
 
 //! Unified SPDX license classification and known-package license resolution.
 
@@ -148,7 +148,7 @@ pub fn resolve_known_license(name: &str, ecosystem: &str) -> String {
         }
     }
 
-    // Known popular npm packages & scopes
+    // Known official scopes & exact popular npm packages (never guess MIT from generic prefixes like react-*/webpack-*)
     if eco == "npm" || eco == "pnpm" || eco == "yarn" || eco == "bun" {
         if lower.starts_with("@babel/")
             || lower.starts_with("@types/")
@@ -158,22 +158,13 @@ pub fn resolve_known_license(name: &str, ecosystem: &str) -> String {
             || lower.starts_with("@tanstack/")
             || lower.starts_with("@reduxjs/")
             || lower.starts_with("@emotion/")
-            || lower.starts_with("eslint-")
-            || lower.starts_with("vite-")
-            || lower.starts_with("react-")
-            || lower.starts_with("webpack-")
-            || lower.starts_with("postcss-")
-            || lower.starts_with("rollup-")
         {
             return "MIT".to_string();
         }
         if lower.starts_with("@typescript-eslint/") || lower.starts_with("d3-") {
             return "BSD-2-Clause".to_string();
         }
-        if lower.starts_with("@aws-sdk/")
-            || lower.starts_with("@Playwright/")
-            || lower.starts_with("firebase")
-        {
+        if lower.starts_with("@aws-sdk/") || lower.starts_with("@playwright/") {
             return "Apache-2.0".to_string();
         }
         match lower.as_str() {
@@ -182,14 +173,14 @@ pub fn resolve_known_license(name: &str, ecosystem: &str) -> String {
             | "esbuild" | "tailwindcss" | "postcss" | "eslint" | "prettier" | "webpack"
             | "rollup" | "glob" | "uuid" | "semver" | "tslib" | "core-js" | "socket.io"
             | "zustand" | "lucide-react" | "minimatch" | "rimraf" | "mkdirp" | "ws" | "yargs"
-            | "Cross-spawn" | "chokidar" | "picocolors" | "clsx" | "classnames" | "dayjs"
-            | "moment" | "nanoid" | "zod" => {
+            | "cross-spawn" | "chokidar" | "picocolors" | "clsx" | "classnames" | "dayjs"
+            | "moment" | "nanoid" | "zod" | "minimist" => {
                 return "MIT".to_string();
             }
             "typescript" | "rxjs" | "aws-sdk" | "@aws-sdk/client-s3" | "echarts" => {
                 return "Apache-2.0".to_string();
             }
-            "isc" | "once" | "wrappy" | "inflight" | "inherits" | " graceful-fs" | "minimist" => {
+            "isc" | "once" | "wrappy" | "inflight" | "inherits" | "graceful-fs" => {
                 return "ISC".to_string();
             }
             _ => {}

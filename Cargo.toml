@@ -20,7 +20,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.16.1"
+version = "1.16.2"
 edition = "2021"
 authors = ["Noviq Technologies <contact@vexasec.io>"]
 license = "Apache-2.0"

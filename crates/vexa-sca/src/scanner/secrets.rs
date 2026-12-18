@@ -131,10 +131,17 @@ impl SecretScanner {
     }
 
     fn should_skip_dir(dir_name: &str) -> bool {
+        let lower = dir_name.to_ascii_lowercase();
+        // Scan security-critical dot-directories where credentials frequently leak
+        if matches!(
+            lower.as_str(),
+            ".github" | ".gitlab" | ".circleci" | ".aws" | ".ssh" | ".kube"
+        ) {
+            return false;
+        }
         if dir_name.starts_with('.') {
             return true;
         }
-        let lower = dir_name.to_ascii_lowercase();
         matches!(
             lower.as_str(),
             "node_modules"
@@ -179,6 +186,10 @@ impl SecretScanner {
             return true;
         }
 
+        if lower == ".env" || lower.starts_with(".env.") {
+            return false;
+        }
+
         let ext = Path::new(file_name)
             .extension()
             .and_then(|e| e.to_str())
@@ -196,6 +207,9 @@ impl SecretScanner {
                 | "go"
                 | "rs"
                 | "java"
+                | "ps1"
+                | "sh"
+                | "bash"
                 | "json"
                 | "yaml"
                 | "yml"

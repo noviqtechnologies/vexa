@@ -368,8 +368,25 @@ impl Default for OciRegistryClient {
 
 impl OciRegistryClient {
     pub fn new() -> Self {
+        let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 5 {
+                return attempt.error("Too many redirects");
+            }
+            let target = attempt.url();
+            if target.scheme() != "https" {
+                return attempt.error("Blocked non-HTTPS redirect from OCI registry");
+            }
+            let Some(host) = target.host_str() else {
+                return attempt.error("Blocked redirect with missing host");
+            };
+            if let Err(e) = validate_registry_host(host) {
+                return attempt.error(e);
+            }
+            attempt.follow()
+        });
         let client = Client::builder()
             .timeout(Duration::from_secs(60))
+            .redirect(redirect_policy)
             .user_agent(format!("vexa-sca/{}", env!("CARGO_PKG_VERSION")))
             .build()
             .unwrap_or_else(|_| Client::new());
@@ -382,6 +399,15 @@ impl OciRegistryClient {
 
         let mut url = reqwest::Url::parse(&realm)
             .map_err(|e| format!("Invalid registry auth realm URL: {}", e))?;
+        if url.scheme() != "https" {
+            return Err("Blocked non-HTTPS registry auth realm".to_string());
+        }
+        let realm_host = url
+            .host_str()
+            .ok_or_else(|| "Registry auth realm URL missing host".to_string())?
+            .to_ascii_lowercase();
+        validate_registry_host(&realm_host)?;
+
         {
             let mut pairs = url.query_pairs_mut();
             if let Some(svc) = service {
@@ -393,10 +419,28 @@ impl OciRegistryClient {
         }
 
         let mut req = self.client.get(url);
-        if let Ok(pat) = std::env::var("VEXA_REGISTRY_TOKEN") {
-            let trimmed = pat.trim();
-            if !trimmed.is_empty() {
-                req = req.bearer_auth(trimmed);
+        // Only send VEXA_REGISTRY_TOKEN to well-known trusted registry auth hosts or explicitly allowed host
+        let trusted_auth_host = matches!(
+            realm_host.as_str(),
+            "auth.docker.io"
+                | "ghcr.io"
+                | "gcr.io"
+                | "quay.io"
+                | "gitlab.com"
+                | "registry.gitlab.com"
+        ) || realm_host.ends_with(".pkg.dev")
+            || realm_host.ends_with(".amazonaws.com")
+            || realm_host.ends_with(".azurecr.io")
+            || std::env::var("VEXA_REGISTRY_AUTH_HOST")
+                .ok()
+                .is_some_and(|h| h.trim().eq_ignore_ascii_case(&realm_host));
+
+        if trusted_auth_host {
+            if let Ok(pat) = std::env::var("VEXA_REGISTRY_TOKEN") {
+                let trimmed = pat.trim();
+                if !trimmed.is_empty() {
+                    req = req.bearer_auth(trimmed);
+                }
             }
         }
 

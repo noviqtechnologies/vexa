@@ -83,7 +83,11 @@ impl PackageVulnFinding {
         remediation: Option<&RemediationAction>,
     ) -> Self {
         let severity = severity_str(finding.severity.level);
-        let epss_score = finding.epss.as_ref().map(|e| e.score);
+        let epss_score = finding
+            .epss
+            .as_ref()
+            .filter(|e| e.source != vexa_sca::types::EpssSource::Unavailable)
+            .map(|e| e.score);
         let is_kev = finding.is_kev;
 
         let reachability_status = finding

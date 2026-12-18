@@ -14,5 +14,6 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true }
+zeroize = { workspace = true }
 vexa-core = { workspace = true }
 

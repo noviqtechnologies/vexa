@@ -47,37 +47,35 @@ pub struct DeviceTokenResponse {
     pub tier: Option<String>,
 }
 
-/// Helper to launch the default system browser for OAuth device confirmation or dashboard viewing
+/// Helper to launch the default system browser for OAuth device confirmation or dashboard viewing.
+/// Enforces strict URL scheme and character validation across Windows, macOS, and Linux (CWE-78).
 pub fn open_browser(url: &str) -> bool {
+    let trimmed = url.trim();
+    if (!trimmed.starts_with("https://") && !trimmed.starts_with("http://"))
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return false;
+    }
     #[cfg(target_os = "windows")]
     {
-        // Validate URL scheme to prevent command injection via crafted OAuth verification URIs (CWE-78).
-        // Legitimate OAuth verification URLs are always https:// (or http:// for local dev).
-        let trimmed = url.trim();
-        if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
-            return false;
-        }
-        // Use PowerShell Start-Process with an explicit, escaped argument to avoid
-        // cmd.exe shell metacharacter interpretation (& | ; ` etc.).
-        let escaped = trimmed.replace('\'', "''");
-        std::process::Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                &format!("Start-Process '{}'", escaped),
-            ])
+        // Avoid powershell/cmd shell parsing (including Unicode smart-quote breakouts) by
+        // invoking Windows' native URL protocol handler directly.
+        std::process::Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", trimmed])
             .spawn()
             .is_ok()
     }
     #[cfg(target_os = "macos")]
     {
-        std::process::Command::new("open").arg(url).spawn().is_ok()
+        std::process::Command::new("open")
+            .args(["--", trimmed])
+            .spawn()
+            .is_ok()
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         std::process::Command::new("xdg-open")
-            .arg(url)
+            .arg(trimmed)
             .spawn()
             .is_ok()
     }

@@ -144,11 +144,44 @@ pub async fn verify_secret(detector: &str, raw_secret: &str) -> VerificationResu
         Ok(resp) => {
             let code = resp.status().as_u16();
             match code {
-                200..=299 => VerificationResult {
-                    status: VerificationStatus::Active,
-                    provider: spec.provider.to_string(),
-                    detail: format!("Provider returned HTTP {code} (credential active)"),
-                },
+                200..=299 => {
+                    if spec.provider == "slack" {
+                        // Slack Web API returns HTTP 200 even for invalid/revoked tokens with {"ok": false}.
+                        match resp.json::<serde_json::Value>().await {
+                            Ok(val) if val.get("ok").and_then(|v| v.as_bool()) == Some(true) => {
+                                VerificationResult {
+                                    status: VerificationStatus::Active,
+                                    provider: spec.provider.to_string(),
+                                    detail: "Slack auth.test returned ok=true (credential active)"
+                                        .to_string(),
+                                }
+                            }
+                            Ok(val) => {
+                                let err = val
+                                    .get("error")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("invalid_auth");
+                                VerificationResult {
+                                    status: VerificationStatus::Inactive,
+                                    provider: spec.provider.to_string(),
+                                    detail: format!("Slack auth.test returned ok=false ({err})"),
+                                }
+                            }
+                            Err(_) => VerificationResult {
+                                status: VerificationStatus::Unknown,
+                                provider: spec.provider.to_string(),
+                                detail: "Slack auth.test returned non-JSON HTTP 200 response"
+                                    .to_string(),
+                            },
+                        }
+                    } else {
+                        VerificationResult {
+                            status: VerificationStatus::Active,
+                            provider: spec.provider.to_string(),
+                            detail: format!("Provider returned HTTP {code} (credential active)"),
+                        }
+                    }
+                }
                 401 | 403 => VerificationResult {
                     status: VerificationStatus::Inactive,
                     provider: spec.provider.to_string(),

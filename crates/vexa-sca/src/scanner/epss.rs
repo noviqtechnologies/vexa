@@ -134,7 +134,10 @@ impl EpssResolver {
                     continue;
                 }
                 if let Some(rec) = guard.get(&cve_clean) {
-                    if now.saturating_sub(rec.timestamp) < EPSS_CACHE_TTL_MS {
+                    // Never treat cached Unavailable records as authoritative 0.0% Cache hits
+                    if rec.source != EpssSource::Unavailable
+                        && now.saturating_sub(rec.timestamp) < EPSS_CACHE_TTL_MS
+                    {
                         results.insert(
                             cve_clean,
                             EpssInfo {

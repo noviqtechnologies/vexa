@@ -389,25 +389,32 @@ impl SecretScanEngine {
             });
         }
 
-        // OpenAI Key
+        // OpenAI Key (exclude Anthropic `sk-ant-` keys already reported under SEC-ANT-001)
         for mat in self.regex_openai.find_iter(text) {
+            let raw = mat.as_str();
+            if raw.starts_with("sk-ant-") {
+                continue;
+            }
+            let prefix = &raw[..raw.len().min(7)];
             findings.push(SecretFinding {
                 detector: "SEC-OAI-001",
                 start: mat.start(),
                 end: mat.end(),
                 confidence: 95,
-                snippet: format!("sk-proj-...{}", &text[mat.end() - 4..mat.end()]),
+                snippet: format!("{prefix}...{}", &text[mat.end() - 4..mat.end()]),
             });
         }
 
         // Slack Key
         for mat in self.regex_slack.find_iter(text) {
+            let raw = mat.as_str();
+            let prefix = &raw[..raw.len().min(5)];
             findings.push(SecretFinding {
                 detector: "SEC-SLK-001",
                 start: mat.start(),
                 end: mat.end(),
                 confidence: 95,
-                snippet: format!("xoxb-...{}", &text[mat.end() - 4..mat.end()]),
+                snippet: format!("{prefix}...{}", &text[mat.end() - 4..mat.end()]),
             });
         }
 
