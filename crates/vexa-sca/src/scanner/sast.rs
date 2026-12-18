@@ -179,7 +179,10 @@ pub fn enrich_code_finding(finding: &mut CodeFinding) {
                 .map(|s| format!("{} ({}:{})", s.summary, s.file_path, s.line))
                 .unwrap_or_else(|| format!("Input reaching {}:{}", finding.file_path, finding.line))
         } else {
-            format!("Input or expression at {}:{}", finding.file_path, finding.line)
+            format!(
+                "Input or expression at {}:{}",
+                finding.file_path, finding.line
+            )
         };
         finding.evidence = Some(CodeEvidence {
             source,
@@ -1627,9 +1630,15 @@ func run(db *sql.DB, userInput string) {
     fn test_cross_os_test_mock_path_and_enrichment_and_extractall() {
         assert!(is_test_or_mock_path(r"backend\tests\secret_test.py"));
         assert!(is_test_or_mock_path("frontend/services/mockData.ts"));
-        assert!(is_test_or_mock_path("frontend/components/Documentation.tsx"));
-        assert!(is_test_or_mock_path("frontend/components/AIRemediationMockup.tsx"));
-        assert!(!is_test_or_mock_path("backend/app/services/orchestrator.py"));
+        assert!(is_test_or_mock_path(
+            "frontend/components/Documentation.tsx"
+        ));
+        assert!(is_test_or_mock_path(
+            "frontend/components/AIRemediationMockup.tsx"
+        ));
+        assert!(!is_test_or_mock_path(
+            "backend/app/services/orchestrator.py"
+        ));
 
         // English prose containing "update " + "+" must not trigger SQL injection
         assert!(SastScanner::detect_sql_injection("msg = \"Update config: \" + name").is_none());
