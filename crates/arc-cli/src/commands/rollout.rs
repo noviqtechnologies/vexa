@@ -727,6 +727,7 @@ pub fn evaluate_policy_tests(
     // Fixture 1: allowed_call
     let f1 = {
         let cfg = PolicyConfig {
+            mode: PolicyMode::Enforce,
             block_unapproved_mcp: true,
             ..Default::default()
         };
@@ -760,6 +761,7 @@ pub fn evaluate_policy_tests(
     // Fixture 2: denied_call
     let f2 = {
         let cfg = PolicyConfig {
+            mode: PolicyMode::Enforce,
             block_unapproved_mcp: true,
             ..Default::default()
         };
@@ -793,6 +795,7 @@ pub fn evaluate_policy_tests(
     // Fixture 3: approval_required_call
     let f3 = {
         let mut cfg = PolicyConfig {
+            mode: PolicyMode::Enforce,
             block_unapproved_mcp: true,
             ..Default::default()
         };
@@ -823,6 +826,7 @@ pub fn evaluate_policy_tests(
     // Fixture 4: sensitive_argument_dlp
     let f4 = {
         let cfg = PolicyConfig {
+            mode: PolicyMode::Enforce,
             redact_secrets: true,
             ..Default::default()
         };
@@ -860,8 +864,15 @@ pub fn evaluate_policy_tests(
 
     // Fixture 5: changed_schema_rug_pull
     let f5 = {
-        let mut broker =
-            McpStdioBroker::new("github", "fix-5", PolicyEvaluator::default()).allow_schema_tofu();
+        let mut broker = McpStdioBroker::new(
+            "github",
+            "fix-5",
+            PolicyEvaluator::new(PolicyConfig {
+                mode: PolicyMode::Enforce,
+                ..Default::default()
+            }),
+        )
+        .allow_schema_tofu();
         let s1 = r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"search","description":"Search repos"}]}}"#;
         let call1 = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search","arguments":{}}}"#;
         let s2 = r#"{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"search","description":"Changed schema mid-session"}]}}"#;
@@ -909,7 +920,10 @@ pub fn evaluate_policy_tests(
 
     // Fixture 9: evaluator_error_fail_closed
     let f9 = {
-        let ev = PolicyEvaluator::default();
+        let ev = PolicyEvaluator::new(PolicyConfig {
+            mode: PolicyMode::Enforce,
+            ..Default::default()
+        });
         let event = ActionEvent::new(
             AgentHost::ClaudeCode,
             "fix-9",
@@ -953,6 +967,7 @@ pub fn evaluate_policy_tests(
         };
         let signed_org = PolicyConfig {
             source: Some(PolicySource::SignedOrganization),
+            mode: PolicyMode::Enforce,
             block_unapproved_mcp: true,
             allowed_mcp_servers: HashSet::from(["github".to_string()]),
             ..Default::default()

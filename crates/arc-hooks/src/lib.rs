@@ -88,6 +88,7 @@ mod tests {
         let mut allowed = HashSet::new();
         allowed.insert("approved-mcp".to_string());
         let cfg = PolicyConfig {
+            mode: arc_policy_engine::evaluator::PolicyMode::Enforce,
             allowed_mcp_servers: allowed,
             block_unapproved_mcp: true,
             ..Default::default()
@@ -149,7 +150,10 @@ mod tests {
 
     #[test]
     fn test_broker_dlp_secret_redaction_before_forwarding() {
-        let evaluator = PolicyEvaluator::default();
+        let evaluator = PolicyEvaluator::new(PolicyConfig {
+            mode: arc_policy_engine::evaluator::PolicyMode::Enforce,
+            ..Default::default()
+        });
         let mut broker =
             McpStdioBroker::new("github", "sess-broker-dlp", evaluator).allow_schema_tofu();
 
@@ -187,7 +191,11 @@ mod tests {
     #[test]
     fn test_broker_tool_result_taints_session_and_blocks_egress() {
         use arc_core::event::{Action, ActionEvent, AgentHost, OsPrincipal, Phase};
-        let evaluator = PolicyEvaluator::default();
+        let evaluator = PolicyEvaluator::new(PolicyConfig {
+            mode: arc_policy_engine::evaluator::PolicyMode::Enforce,
+            protect_sensitive_paths: false,
+            ..Default::default()
+        });
         let session = "sess-broker-result-taint";
 
         // Private read observed earlier in the session.
@@ -459,6 +467,7 @@ mod tests {
     #[test]
     fn test_broker_human_approval_denied_on_wrong_pin_exhaustion() {
         let mut config = PolicyConfig {
+            mode: arc_policy_engine::evaluator::PolicyMode::Enforce,
             block_unapproved_mcp: true,
             ..Default::default()
         };
@@ -497,6 +506,7 @@ mod tests {
     #[test]
     fn test_broker_human_approval_fails_closed_in_headless() {
         let mut config = PolicyConfig {
+            mode: arc_policy_engine::evaluator::PolicyMode::Enforce,
             block_unapproved_mcp: true,
             ..Default::default()
         };

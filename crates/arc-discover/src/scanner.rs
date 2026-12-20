@@ -296,6 +296,11 @@ impl DiscoveryScanner {
         } else {
             Vec::new()
         };
+        // Append exact, version-scoped MCP/agent CVE checks (zero network, cross-OS).
+        if !budget.truncated {
+            supply_chain_signals.extend(crate::mcp_cve::scan_mcp_server_cves(&mcp_servers));
+            supply_chain_signals.extend(crate::mcp_cve::scan_claude_code_action_cve(root));
+        }
         supply_chain_signals.sort_by(|a, b| {
             a.rule_id
                 .cmp(&b.rule_id)

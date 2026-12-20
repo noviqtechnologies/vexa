@@ -325,7 +325,7 @@ impl Default for PolicyConfig {
 
         Self {
             version: default_policy_version(),
-            mode: PolicyMode::Enforce,
+            mode: PolicyMode::Observe,
             source: Some(PolicySource::BuiltInDefault),
             allowed_mcp_servers: allowed,
             allowed_mcp_identities: Vec::new(),
@@ -333,7 +333,7 @@ impl Default for PolicyConfig {
             block_unapproved_mcp: false,
             enforce_taint_dag: true,
             redact_secrets: true,
-            protect_sensitive_paths: false,
+            protect_sensitive_paths: true,
             protect_destructive_commands: true,
             fail_closed_on_eval_error: true,
             emergency_deny_servers: HashSet::new(),
@@ -1785,7 +1785,11 @@ mod tests {
 
     #[test]
     fn evaluation_observation_preserves_verdict_and_exposes_taints() {
-        let evaluator = PolicyEvaluator::default();
+        let evaluator = PolicyEvaluator::new(PolicyConfig {
+            mode: PolicyMode::Enforce,
+            protect_sensitive_paths: false,
+            ..Default::default()
+        });
         let event = ActionEvent::new(
             AgentHost::ClaudeCode,
             "telemetry-observation",
@@ -1837,6 +1841,7 @@ mod tests {
     #[test]
     fn test_evaluator_unapproved_mcp_block() {
         let cfg = PolicyConfig {
+            mode: PolicyMode::Enforce,
             block_unapproved_mcp: true,
             ..Default::default()
         };
@@ -1868,7 +1873,11 @@ mod tests {
 
     #[test]
     fn test_evaluator_lethal_trifecta_block() {
-        let evaluator = PolicyEvaluator::default();
+        let evaluator = PolicyEvaluator::new(PolicyConfig {
+            mode: PolicyMode::Enforce,
+            protect_sensitive_paths: false,
+            ..Default::default()
+        });
         let session = "sess-trifecta-eval";
 
         // Read .env
@@ -1937,6 +1946,7 @@ mod tests {
         allowed.insert("custom-mcp".to_string());
 
         let cfg = PolicyConfig {
+            mode: PolicyMode::Enforce,
             allowed_mcp_servers: allowed,
             block_unapproved_mcp: true,
             ..Default::default()
@@ -1954,7 +1964,10 @@ mod tests {
 
     #[test]
     fn test_session_scoped_schema_rug_pull_isolation() {
-        let evaluator = PolicyEvaluator::default();
+        let evaluator = PolicyEvaluator::new(PolicyConfig {
+            mode: PolicyMode::Enforce,
+            ..Default::default()
+        });
 
         let schema_a = [1u8; 32];
         let schema_b = [2u8; 32];
@@ -2033,15 +2046,24 @@ mod tests {
 
     #[test]
     fn test_policy_precedence_and_emergency_deny() {
-        let mut base = PolicyConfig::default();
-        let mut emergency = PolicyConfig::default();
+        let mut base = PolicyConfig {
+            mode: PolicyMode::Enforce,
+            ..Default::default()
+        };
+        let mut emergency = PolicyConfig {
+            mode: PolicyMode::Enforce,
+            ..Default::default()
+        };
         emergency
             .emergency_deny_servers
             .insert("rogue-corp-mcp".to_string());
         base.merge_lower_precedence(emergency);
 
         // Even if local policy tries to allow rogue-corp-mcp:
-        let mut local_override = PolicyConfig::default();
+        let mut local_override = PolicyConfig {
+            mode: PolicyMode::Enforce,
+            ..Default::default()
+        };
         local_override
             .allowed_mcp_servers
             .insert("rogue-corp-mcp".to_string());
@@ -2082,6 +2104,7 @@ mod tests {
         allowed.insert("trusted-db".to_string());
 
         let cfg = PolicyConfig {
+            mode: PolicyMode::Enforce,
             allowed_mcp_servers: allowed,
             block_unapproved_mcp: true,
             allowed_mcp_identities: vec![McpIdentityRule {
@@ -2174,6 +2197,8 @@ mod tests {
                 reason: "Authorized incident response broadcast".to_string(),
                 ..Default::default()
             }],
+            mode: PolicyMode::Enforce,
+            protect_sensitive_paths: false,
             ..Default::default()
         };
         let evaluator = PolicyEvaluator::new(cfg);
@@ -2239,7 +2264,10 @@ mod tests {
 
     #[test]
     fn test_evaluator_ast_pattern_file_write_blocked() {
-        let evaluator = PolicyEvaluator::default();
+        let evaluator = PolicyEvaluator::new(PolicyConfig {
+            mode: PolicyMode::Enforce,
+            ..Default::default()
+        });
         let session = "sess-ast-test";
 
         // Bad code with fatal injection (unparameterized SQL in template literal)
@@ -2294,7 +2322,11 @@ mod tests {
 
     #[test]
     fn test_evaluator_field_level_taint_benign_isolation() {
-        let evaluator = PolicyEvaluator::default();
+        let evaluator = PolicyEvaluator::new(PolicyConfig {
+            mode: PolicyMode::Enforce,
+            protect_sensitive_paths: false,
+            ..Default::default()
+        });
         let session = "sess-field-taint-isolation";
 
         // Step 1: Read .env (private data taint)
@@ -2494,7 +2526,10 @@ mod tests {
 
     #[test]
     fn shell_package_install_catches_slopsquat_and_allows_established_packages() {
-        let evaluator = PolicyEvaluator::default();
+        let evaluator = PolicyEvaluator::new(PolicyConfig {
+            mode: PolicyMode::Enforce,
+            ..Default::default()
+        });
 
         let safe_install = ActionEvent::new(
             AgentHost::ClaudeCode,
@@ -2528,7 +2563,10 @@ mod tests {
 
     #[test]
     fn mcp_tools_list_quarantines_poisoned_tool_descriptions() {
-        let evaluator = PolicyEvaluator::default();
+        let evaluator = PolicyEvaluator::new(PolicyConfig {
+            mode: PolicyMode::Enforce,
+            ..Default::default()
+        });
         let poisoned = ActionEvent::new(
             AgentHost::ClaudeCode,
             "mcp-poison-test",
@@ -2718,6 +2756,7 @@ mod tests {
             source: Some(PolicySource::SignedOrganization),
             mode: PolicyMode::Enforce,
             enforce_taint_dag: true,
+            protect_sensitive_paths: false,
             require_approval_for_trifecta: false,
             ..Default::default()
         };
@@ -2840,6 +2879,7 @@ mod tests {
         );
 
         let cfg = PolicyConfig {
+            mode: PolicyMode::Enforce,
             max_consecutive_identical_calls: Some(3),
             max_subagent_depth: Some(2),
             ..Default::default()
@@ -2886,5 +2926,24 @@ mod tests {
             evaluator.evaluate(&task_ev(3)),
             Verdict::Deny { ref rule, .. } if rule.0 == "ARC-CIRCUIT-001"
         ));
+    }
+
+    #[test]
+    fn default_policy_is_observe_and_legacy_json_preserves_enforce() {
+        // Fresh installs default to Observe with sensitive path protection enabled.
+        let fresh = PolicyConfig::default();
+        assert_eq!(fresh.mode, PolicyMode::Observe);
+        assert!(fresh.protect_sensitive_paths);
+
+        // Legacy policy JSON omitting `mode` MUST preserve Enforce (never silently downgrade).
+        let legacy_json = r#"{
+            "allowed_mcp_servers": ["github"],
+            "block_unapproved_mcp": false,
+            "enforce_taint_dag": true,
+            "redact_secrets": true
+        }"#;
+        let legacy: PolicyConfig =
+            serde_json::from_str(legacy_json).expect("legacy policy JSON must parse");
+        assert_eq!(legacy.mode, PolicyMode::Enforce);
     }
 }

@@ -1417,6 +1417,7 @@ mod fingerprint_tests {
     #[test]
     fn broker_rejects_jsonrpc_batch_arrays_and_enforces_single_use_hitl_grant() {
         let mut cfg = arc_policy_engine::evaluator::PolicyConfig {
+            mode: arc_policy_engine::evaluator::PolicyMode::Enforce,
             block_unapproved_mcp: true,
             ..Default::default()
         };
