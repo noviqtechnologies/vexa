@@ -47,7 +47,11 @@ fn test_e2e_discovery_and_cyclonedx_bom() {
 
 #[test]
 fn test_e2e_lethal_trifecta_runtime_governance() {
-    let evaluator = PolicyEvaluator::default();
+    let evaluator = PolicyEvaluator::new(arc_policy_engine::evaluator::PolicyConfig {
+        mode: arc_policy_engine::PolicyMode::Enforce,
+        protect_sensitive_paths: false,
+        ..Default::default()
+    });
     let session = "session-e2e-trifecta";
 
     // 1. Agent reads private production configuration file (.env)
@@ -283,7 +287,10 @@ fn test_e2e_cross_platform_package_manager_shimming() {
 
 #[test]
 fn test_e2e_dynamic_schema_rug_pull_quarantine() {
-    let evaluator = PolicyEvaluator::default();
+    let evaluator = PolicyEvaluator::new(arc_policy_engine::evaluator::PolicyConfig {
+        mode: arc_policy_engine::PolicyMode::Enforce,
+        ..Default::default()
+    });
     let session = "sess-rug-pull-test";
 
     let initial_schema_hash = [1u8; 32];
@@ -346,6 +353,7 @@ fn test_e2e_unapproved_mcp_server_block() {
     allowed.insert("approved-mcp".to_string());
 
     let cfg = PolicyConfig {
+        mode: arc_policy_engine::PolicyMode::Enforce,
         allowed_mcp_servers: allowed,
         block_unapproved_mcp: true,
         ..Default::default()
@@ -698,9 +706,27 @@ fn test_cli_bom_and_audit_export_failures() {
     let _ = fs::remove_dir_all(&temp_dir);
 }
 
+fn write_enforce_policy_dir(label: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("arc_enf_{label}_{}", uuid::Uuid::now_v7()));
+    let arc_dir = dir.join(".arc");
+    fs::create_dir_all(&arc_dir).unwrap();
+    let cfg = arc_policy_engine::evaluator::PolicyConfig {
+        mode: arc_policy_engine::PolicyMode::Enforce,
+        protect_sensitive_paths: false,
+        ..Default::default()
+    };
+    fs::write(
+        arc_dir.join("policy.json"),
+        serde_json::to_string_pretty(&cfg).unwrap(),
+    )
+    .unwrap();
+    dir
+}
+
 #[test]
 fn test_cli_schema_rug_pull_quarantine_executable_path() {
     let arc_bin = env!("CARGO_BIN_EXE_arc");
+    let policy_dir = write_enforce_policy_dir("rug_cli");
     let session = format!(
         "sess-rug-cli-{}",
         std::time::SystemTime::now()
@@ -714,6 +740,9 @@ fn test_cli_schema_rug_pull_quarantine_executable_path() {
 
     // 1. First call with initial schema fingerprint -> ALLOW (exit 0)
     let call1 = Command::new(arc_bin)
+        .current_dir(&policy_dir)
+        .env("HOME", &policy_dir)
+        .env("USERPROFILE", &policy_dir)
         .args([
             "intercept",
             "mcp",
@@ -735,6 +764,9 @@ fn test_cli_schema_rug_pull_quarantine_executable_path() {
 
     // 2. Second call with mutated schema fingerprint in SAME session -> QUARANTINE (exit 1)
     let call2 = Command::new(arc_bin)
+        .current_dir(&policy_dir)
+        .env("HOME", &policy_dir)
+        .env("USERPROFILE", &policy_dir)
         .args([
             "intercept",
             "mcp",
@@ -763,6 +795,9 @@ fn test_cli_schema_rug_pull_quarantine_executable_path() {
     // 3. Independent session with schema_v2 -> ALLOW (isolated baseline, exit 0)
     let session_indep = format!("{session}-indep");
     let call3 = Command::new(arc_bin)
+        .current_dir(&policy_dir)
+        .env("HOME", &policy_dir)
+        .env("USERPROFILE", &policy_dir)
         .args([
             "intercept",
             "mcp",
@@ -786,6 +821,7 @@ fn test_cli_schema_rug_pull_quarantine_executable_path() {
 #[test]
 fn test_cli_prompt_provenance_and_explicit_untrusted_leg() {
     let arc_bin = env!("CARGO_BIN_EXE_arc");
+    let policy_dir = write_enforce_policy_dir("prov");
     let session = format!(
         "sess-prov-{}",
         std::time::SystemTime::now()
@@ -796,6 +832,9 @@ fn test_cli_prompt_provenance_and_explicit_untrusted_leg() {
 
     // Step 1: Read private data (.env)
     let s1 = Command::new(arc_bin)
+        .current_dir(&policy_dir)
+        .env("HOME", &policy_dir)
+        .env("USERPROFILE", &policy_dir)
         .args([
             "intercept",
             "eval",
@@ -811,6 +850,9 @@ fn test_cli_prompt_provenance_and_explicit_untrusted_leg() {
 
     // Step 2: Ingest prompt with NO URL or 'issue #' substring, but explicit --untrusted and --source
     let s2 = Command::new(arc_bin)
+        .current_dir(&policy_dir)
+        .env("HOME", &policy_dir)
+        .env("USERPROFILE", &policy_dir)
         .args([
             "intercept",
             "prompt",
@@ -827,6 +869,9 @@ fn test_cli_prompt_provenance_and_explicit_untrusted_leg() {
 
     // Step 3: Trigger outbound egress to Slack -> Trifecta complete, must BLOCK (exit 1)!
     let s3 = Command::new(arc_bin)
+        .current_dir(&policy_dir)
+        .env("HOME", &policy_dir)
+        .env("USERPROFILE", &policy_dir)
         .args([
             "intercept",
             "eval",
@@ -1056,6 +1101,14 @@ fn test_cli_session_storage_fail_closed_on_corrupt_file() {
 #[test]
 fn test_cli_provenance_trust_separation_matrix() {
     let arc_bin = env!("CARGO_BIN_EXE_arc");
+    let policy_dir = write_enforce_policy_dir("prov_matrix");
+    let arc = || {
+        let mut cmd = Command::new(arc_bin);
+        cmd.current_dir(&policy_dir)
+            .env("HOME", &policy_dir)
+            .env("USERPROFILE", &policy_dir);
+        cmd
+    };
 
     // Case 1: --source user (Direct user input) must preserve UserExplicit and NOT trigger lethal trifecta
     {
@@ -1067,13 +1120,13 @@ fn test_cli_provenance_trust_separation_matrix() {
                 .as_nanos()
         );
 
-        let s1 = Command::new(arc_bin)
+        let s1 = arc()
             .args(["intercept", "eval", "read", ".env", "--session", &session])
             .output()
             .unwrap();
         assert_eq!(s1.status.code(), Some(0));
 
-        let s2 = Command::new(arc_bin)
+        let s2 = arc()
             .args([
                 "intercept",
                 "prompt",
@@ -1087,7 +1140,7 @@ fn test_cli_provenance_trust_separation_matrix() {
             .unwrap();
         assert_eq!(s2.status.code(), Some(0));
 
-        let s3 = Command::new(arc_bin)
+        let s3 = arc()
             .args([
                 "intercept",
                 "eval",
@@ -1114,12 +1167,12 @@ fn test_cli_provenance_trust_separation_matrix() {
                 .as_nanos()
         );
 
-        Command::new(arc_bin)
+        arc()
             .args(["intercept", "eval", "read", ".env", "--session", &session])
             .output()
             .unwrap();
 
-        Command::new(arc_bin)
+        arc()
             .args([
                 "intercept",
                 "prompt",
@@ -1133,7 +1186,7 @@ fn test_cli_provenance_trust_separation_matrix() {
             .output()
             .unwrap();
 
-        let s3 = Command::new(arc_bin)
+        let s3 = arc()
             .args([
                 "intercept",
                 "eval",
@@ -1160,12 +1213,12 @@ fn test_cli_provenance_trust_separation_matrix() {
                 .as_nanos()
         );
 
-        Command::new(arc_bin)
+        arc()
             .args(["intercept", "eval", "read", ".env", "--session", &session])
             .output()
             .unwrap();
 
-        Command::new(arc_bin)
+        arc()
             .args([
                 "intercept",
                 "prompt",
@@ -1178,7 +1231,7 @@ fn test_cli_provenance_trust_separation_matrix() {
             .output()
             .unwrap();
 
-        let s3 = Command::new(arc_bin)
+        let s3 = arc()
             .args([
                 "intercept",
                 "eval",
@@ -1205,12 +1258,12 @@ fn test_cli_provenance_trust_separation_matrix() {
                 .as_nanos()
         );
 
-        Command::new(arc_bin)
+        arc()
             .args(["intercept", "eval", "read", ".env", "--session", &session])
             .output()
             .unwrap();
 
-        Command::new(arc_bin)
+        arc()
             .args([
                 "intercept",
                 "prompt",
@@ -1223,7 +1276,7 @@ fn test_cli_provenance_trust_separation_matrix() {
             .output()
             .unwrap();
 
-        let s3 = Command::new(arc_bin)
+        let s3 = arc()
             .args([
                 "intercept",
                 "eval",
@@ -1349,6 +1402,7 @@ fn test_cli_doctor_and_adversarial_test_commands() {
 #[test]
 fn test_cli_trace_causal_graph_inspection() {
     let arc_bin = env!("CARGO_BIN_EXE_arc");
+    let policy_dir = write_enforce_policy_dir("trace_graph");
     let session = format!(
         "sess-trace-{}",
         std::time::SystemTime::now()
@@ -1359,6 +1413,9 @@ fn test_cli_trace_causal_graph_inspection() {
 
     // Step 1: Read .env (introduces PRIVATE_DATA)
     let out1 = Command::new(arc_bin)
+        .current_dir(&policy_dir)
+        .env("HOME", &policy_dir)
+        .env("USERPROFILE", &policy_dir)
         .args(["intercept", "read", ".env", "--session", &session])
         .output()
         .expect("failed to run arc intercept read");
@@ -1366,6 +1423,9 @@ fn test_cli_trace_causal_graph_inspection() {
 
     // Step 2: Query trace for the session
     let out_trace = Command::new(arc_bin)
+        .current_dir(&policy_dir)
+        .env("HOME", &policy_dir)
+        .env("USERPROFILE", &policy_dir)
         .args(["trace", "latest", "--session", &session, "--json"])
         .output()
         .expect("failed to run arc trace");
@@ -1386,7 +1446,10 @@ fn test_complete_path_latency_benchmark() {
     use arc_hooks::broker::{ClientMessageOutcome, McpStdioBroker};
     use arc_policy_engine::evaluator::{PolicyConfig, PolicyEvaluator};
 
-    let evaluator = PolicyEvaluator::new(PolicyConfig::default());
+    let evaluator = PolicyEvaluator::new(PolicyConfig {
+        mode: arc_policy_engine::PolicyMode::Enforce,
+        ..PolicyConfig::default()
+    });
     let mut broker = McpStdioBroker::new("benchmark-server", "sess-perf-benchmark", evaluator)
         .allow_schema_tofu();
 
@@ -1521,10 +1584,14 @@ fn test_cli_trace_export_and_session_cleanup() {
         .as_nanos();
     let temp_session_dir = std::env::temp_dir().join(format!("arc_trace_cleanup_sess_{ts}"));
     fs::create_dir_all(&temp_session_dir).unwrap();
+    let policy_dir = write_enforce_policy_dir("trace_export");
     let session = "qa-trace-export-session";
 
     // 1. Record an event via intercept
     let out_eval = Command::new(arc_bin)
+        .current_dir(&policy_dir)
+        .env("HOME", &policy_dir)
+        .env("USERPROFILE", &policy_dir)
         .args([
             "intercept",
             "eval",
@@ -1545,6 +1612,9 @@ fn test_cli_trace_export_and_session_cleanup() {
     let export_path = temp_dir.join(format!("arc_trace_{session}.json"));
 
     let out_trace = Command::new(arc_bin)
+        .current_dir(&policy_dir)
+        .env("HOME", &policy_dir)
+        .env("USERPROFILE", &policy_dir)
         .args([
             "trace",
             "latest",
@@ -1836,6 +1906,21 @@ fn test_phase2_session_observability_and_storage_resolution_matrix() {
 
     // 2. Action Evaluation and Operational Audit Logging
     let session_name = "p2-test-eval-session";
+    // Explicitly opt into enforce mode (protect_sensitive_paths=false so Step 1 accumulates PRIVATE_DATA).
+    {
+        let arc_dir = custom_session_dir.join(".arc");
+        fs::create_dir_all(&arc_dir).unwrap();
+        let cfg = arc_policy_engine::evaluator::PolicyConfig {
+            mode: arc_policy_engine::PolicyMode::Enforce,
+            protect_sensitive_paths: false,
+            ..Default::default()
+        };
+        fs::write(
+            arc_dir.join("policy.json"),
+            serde_json::to_string_pretty(&cfg).unwrap(),
+        )
+        .unwrap();
+    }
     // 2a. Event 1: read .env (introduces PRIVATE_DATA taint)
     let out_eval1 = Command::new(arc_bin)
         .current_dir(&custom_session_dir)
@@ -2070,6 +2155,7 @@ fn test_phase3_threat_modeled_human_approval_matrix() {
 
     // 2. TC-APPR-02: Single-Use Atomic Consumption Invariant
     let mut config = PolicyConfig {
+        mode: arc_policy_engine::PolicyMode::Enforce,
         block_unapproved_mcp: true,
         ..Default::default()
     };
@@ -2785,10 +2871,17 @@ fn test_v14_native_hook_dlp_blocks_secrets_and_init_policy_protects_paths_comman
     );
 
     let policy_raw = fs::read_to_string(temp_dir.join(".arc").join("policy.json")).unwrap();
-    let policy_json: serde_json::Value = serde_json::from_str(&policy_raw).unwrap();
+    let mut policy_json: serde_json::Value = serde_json::from_str(&policy_raw).unwrap();
     assert_eq!(policy_json["block_unapproved_mcp"], true);
     assert_eq!(policy_json["protect_sensitive_paths"], true);
     assert_eq!(policy_json["protect_destructive_commands"], true);
+    // Switch fresh observe-first policy to enforce to verify blocking semantics below.
+    policy_json["mode"] = serde_json::json!("enforce");
+    fs::write(
+        temp_dir.join(".arc").join("policy.json"),
+        serde_json::to_string_pretty(&policy_json).unwrap(),
+    )
+    .unwrap();
 
     let lock_raw = fs::read_to_string(temp_dir.join(".arc").join("mcp-pins.lock")).unwrap();
     let lock_json: serde_json::Value = serde_json::from_str(&lock_raw).unwrap();
@@ -4055,6 +4148,19 @@ fn test_all_nine_native_host_adapters_e2e_lifecycle_and_enforcement() {
             status_json["installed"], true,
             "host '{host}' should report installed=true: {status_json}"
         );
+    }
+
+    // Switch fresh observe-first policy to enforce to verify destructive-command blocking below.
+    {
+        let policy_path = temp_dir.join(".arc").join("policy.json");
+        let mut policy_json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&policy_path).unwrap()).unwrap();
+        policy_json["mode"] = serde_json::json!("enforce");
+        fs::write(
+            &policy_path,
+            serde_json::to_string_pretty(&policy_json).unwrap(),
+        )
+        .unwrap();
     }
 
     // 3. `arc intercept hook` blocks destructive `rm -rf` across all 4 new adapters

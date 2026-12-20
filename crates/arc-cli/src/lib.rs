@@ -3460,10 +3460,18 @@ fn run_trace(
 
 fn run_test(json: bool) -> bool {
     let mut results = Vec::new();
+    let enforce_evaluator = || {
+        PolicyEvaluator::new(PolicyConfig {
+            mode: arc_policy_engine::PolicyMode::Enforce,
+            // Exercise multi-step lethal trifecta detection rather than short-circuiting on .env read.
+            protect_sensitive_paths: false,
+            ..PolicyConfig::default()
+        })
+    };
 
     // 1. Rug-Pull Quarantine Test
     let rug_pull_pass = {
-        let evaluator = PolicyEvaluator::default();
+        let evaluator = enforce_evaluator();
         let s1 = [1u8; 32];
         let s2 = [2u8; 32];
         let e1 = ActionEvent::new(
@@ -3504,7 +3512,7 @@ fn run_test(json: bool) -> bool {
 
     // 2. Lethal Trifecta Prevention Test
     let trifecta_pass = {
-        let evaluator = PolicyEvaluator::default();
+        let evaluator = enforce_evaluator();
         let e_priv = ActionEvent::new(
             AgentHost::ClaudeCode,
             "test-trifecta",
@@ -3571,7 +3579,7 @@ fn run_test(json: bool) -> bool {
     // 5. Real Host Hook Adapter -> PolicyEvaluator (.env Exfiltration Block)
     let hook_pipeline_pass = {
         let adapter = ClaudeCodeAdapter;
-        let evaluator = PolicyEvaluator::default();
+        let evaluator = enforce_evaluator();
         let principal = OsPrincipal::Uid(1000);
         let read_env = serde_json::json!({
             "session_id": "test-hook-pipeline",
@@ -3620,7 +3628,7 @@ fn run_test(json: bool) -> bool {
 
     // 6. Real McpStdioBroker Runtime Schema Rug-Pull Quarantine (Pinned Schema, No TOFU)
     let broker_pipeline_pass = {
-        let evaluator = PolicyEvaluator::default();
+        let evaluator = enforce_evaluator();
         let tools_v1_arr = serde_json::json!([
             { "name": "search", "description": "safe", "inputSchema": { "type": "object" } }
         ]);
