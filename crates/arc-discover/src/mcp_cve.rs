@@ -14,15 +14,17 @@ pub fn parse_numeric_version(raw: &str) -> Option<(u64, u64, u64)> {
     if trimmed.is_empty() {
         return None;
     }
-    let core = trimmed
-        .split(['-', '+'])
-        .next()
-        .unwrap_or(trimmed)
-        .trim();
+    let core = trimmed.split(['-', '+']).next().unwrap_or(trimmed).trim();
     let mut parts = core.split('.');
     let major = parts.next()?.parse::<u64>().ok()?;
-    let minor = parts.next().and_then(|p| p.parse::<u64>().ok()).unwrap_or(0);
-    let patch = parts.next().and_then(|p| p.parse::<u64>().ok()).unwrap_or(0);
+    let minor = parts
+        .next()
+        .and_then(|p| p.parse::<u64>().ok())
+        .unwrap_or(0);
+    let patch = parts
+        .next()
+        .and_then(|p| p.parse::<u64>().ok())
+        .unwrap_or(0);
     // Reject trailing non-numeric junk such as "1.2.3abc"
     if let Some(extra) = parts.next() {
         if !extra.chars().all(|c| c.is_ascii_digit()) {
