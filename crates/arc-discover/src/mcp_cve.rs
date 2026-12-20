@@ -79,7 +79,7 @@ pub fn scan_mcp_server_cves(servers: &[DiscoveredMcpServer]) -> Vec<SupplyChainS
         // 1. GitHub MCP server — CVE-2026-48529: >= 0.22.0, < 1.1.2 (fixed in 1.1.2)
         if joined_lower.contains("github-mcp-server") {
             if let Some(ver) = extract_version_for_token(&tokens, "github-mcp-server") {
-                if ver >= (0, 22, 0) && ver < (1, 1, 2) {
+                if ((0, 22, 0)..(1, 1, 2)).contains(&ver) {
                     signals.push(SupplyChainSignal {
                         rule_id: "ARC-CVE-GHMCP-001".to_string(),
                         signal_name: "CVE-2026-48529 (GitHub MCP server HTTP lockdown auth/cache)"
