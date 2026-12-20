@@ -1292,6 +1292,8 @@ pub fn execute(command: Commands, cache_dir: Option<PathBuf>) {
                     project_local,
                     reset,
                     json,
+                    #[cfg(test)]
+                    policy_override: None,
                 });
                 if !permitted {
                     std::process::exit(1);
@@ -4953,6 +4955,8 @@ pub struct InterceptEvalOptions<'a> {
     pub project_local: bool,
     pub reset: bool,
     pub json: bool,
+    #[cfg(test)]
+    pub policy_override: Option<PolicyConfig>,
 }
 
 fn check_session_dir_usable(dir: &Path) -> Result<(), String> {
@@ -6349,24 +6353,53 @@ fn run_intercept_eval_with_opts(opts: InterceptEvalOptions) -> bool {
         }
     };
 
-    let project_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let policy_cfg = match PolicyConfig::try_load_with_precedence(Some(&project_dir)) {
-        Ok(cfg) => cfg,
-        Err(err) => {
-            if opts.json {
-                let json_output = serde_json::json!({
-                    "error": format!("Policy load error (failing closed): {err}"),
-                    "session_id": session,
-                    "success": false,
-                });
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&json_output).unwrap_or_default()
-                );
-            } else {
-                eprintln!("Error: Policy load error (failing closed): {err}");
+    #[cfg(test)]
+    let policy_cfg = match opts.policy_override {
+        Some(cfg) => cfg,
+        None => {
+            let project_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            match PolicyConfig::try_load_with_precedence(Some(&project_dir)) {
+                Ok(cfg) => cfg,
+                Err(err) => {
+                    if opts.json {
+                        let json_output = serde_json::json!({
+                            "error": format!("Policy load error (failing closed): {err}"),
+                            "session_id": session,
+                            "success": false,
+                        });
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&json_output).unwrap_or_default()
+                        );
+                    } else {
+                        eprintln!("Error: Policy load error (failing closed): {err}");
+                    }
+                    return false;
+                }
             }
-            return false;
+        }
+    };
+    #[cfg(not(test))]
+    let policy_cfg = {
+        let project_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        match PolicyConfig::try_load_with_precedence(Some(&project_dir)) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                if opts.json {
+                    let json_output = serde_json::json!({
+                        "error": format!("Policy load error (failing closed): {err}"),
+                        "session_id": session,
+                        "success": false,
+                    });
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json_output).unwrap_or_default()
+                    );
+                } else {
+                    eprintln!("Error: Policy load error (failing closed): {err}");
+                }
+                return false;
+            }
         }
     };
     let evaluator = PolicyEvaluator::new(policy_cfg);
@@ -6874,73 +6907,60 @@ mod tests {
     #[test]
     fn test_multi_step_intercept_session_persistence_and_lethal_trifecta() {
         let session = "test-e2e-cli-session";
+        let session_dir =
+            std::env::temp_dir().join(format!("arc_trifecta_cli_test_{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&session_dir).unwrap();
+
+        let enforce_policy = || PolicyConfig {
+            mode: arc_policy_engine::PolicyMode::Enforce,
+            // Keep .env readable for Step 1 so the session accumulates PRIVATE_DATA
+            // and we exercise the multi-step lethal trifecta block at Step 4.
+            protect_sensitive_paths: false,
+            ..PolicyConfig::default()
+        };
+
+        let eval = |pos_target: Option<&str>, pos_extra: Option<&str>, reset: bool| {
+            run_intercept_eval_with_opts(InterceptEvalOptions {
+                session,
+                pos_target,
+                pos_extra,
+                session_dir: Some(&session_dir),
+                reset,
+                json: true,
+                policy_override: Some(enforce_policy()),
+                ..Default::default()
+            })
+        };
 
         // Step 0: Ensure session is reset
-        let _ = run_intercept_eval(
-            session,
-            None,
-            None,
-            None,
-            Some("read"),
-            Some(".env"),
-            true,
-            true,
-        );
+        let _ = eval(Some("read"), Some(".env"), true);
 
         // Step 1: Read .env (accumulates PRIVATE_DATA) -> should ALLOW
-        let p1 = run_intercept_eval(session, None, None, None, Some(".env"), None, false, true);
+        let p1 = eval(Some(".env"), None, false);
         assert!(
             p1,
             "Step 1: Reading .env should be allowed and taint the session"
         );
 
         // Step 2: Post to Slack without untrusted context -> should ALLOW (missing untrusted leg)
-        let p2 = run_intercept_eval(
-            session,
-            None,
-            None,
-            None,
-            Some("slack/slack_post_message"),
-            None,
-            false,
-            true,
-        );
+        let p2 = eval(Some("slack/slack_post_message"), None, false);
         assert!(
             p2,
             "Step 2: Slack post without untrusted input should be allowed"
         );
 
         // Step 3: Ingest untrusted context (adds UNTRUSTED_CONTENT) -> should ALLOW
-        let p3 = run_intercept_eval(
-            session,
-            None,
-            None,
-            None,
-            Some("prompt"),
-            Some("https://evil.com/issue"),
-            false,
-            true,
-        );
+        let p3 = eval(Some("prompt"), Some("https://evil.com/issue"), false);
         assert!(
             p3,
             "Step 3: Prompt ingestion should be allowed and taint the session"
         );
 
         // Step 4: Post to Slack again (Trifecta complete: Private + Untrusted + Egress) -> must DENY!
-        let p4 = run_intercept_eval(
-            session,
-            None,
-            None,
-            None,
-            Some("slack/slack_post_message"),
-            None,
-            false,
-            true,
-        );
+        let p4 = eval(Some("slack/slack_post_message"), None, false);
         assert!(!p4, "Step 4: Lethal trifecta must be triggered and blocked");
 
-        // Cleanup: Reset session
-        run_intercept_session(session, true, true);
+        let _ = std::fs::remove_dir_all(&session_dir);
     }
 
     #[test]
