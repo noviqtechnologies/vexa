@@ -2,9 +2,9 @@
 
 # Vexa
 
-**One native Rust CLI for Supply-Chain Security (`vexa sca`) and AI Agent Runtime Control (`vexa arc`).**
+**One native Rust CLI for AI Agent Runtime Control (`vexa arc`) and Evidence-Aware Supply-Chain Security (`vexa sca`).**
 
-Evidence-aware SCA, real AST reachability, pre-install package firewall, secret & SAST scanning, and pre-execution guardrails for AI coding agents and MCP servers — in a single zero-dependency binary.
+Local-first policy enforcement and explicit MCP stdio brokering for selected AI coding agents (Claude Code & Cursor), plus evidence-aware SCA (Tier 1 GA: npm/pnpm; other ecosystems preview/experimental) that keeps `UNKNOWN`/`INCOMPLETE` visible — in a single zero-dependency binary.
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![CI](https://img.shields.io/github/actions/workflow/status/noviqtechnologies/vexa/ci.yml?branch=main&label=CI)](.github/workflows/ci.yml)
@@ -102,8 +102,8 @@ vexa mcp
 | Challenge | How Vexa Solves It |
 | :--- | :--- |
 | **Noisy SCA alerts** | Real single-pass AST reachability (`oxc_parser` for JS/TS, `rustpython-parser` for Python) with **positive-proof `UNREACHABLE`** verdicts — any ambiguity conservatively stays `UNKNOWN` (no false-safe suppression). |
-| **Malicious & hallucinated packages** | Zero-shell pre-install firewall (`vexa sca wrap`) checks OpenSSF `MAL-*` malware advisories, slopsquatting heuristics, OSV, and provenance before `npm`, `pnpm`, `yarn`, `bun`, `pip`, `uv`, or `cargo` executes. |
-| **Uncontrolled AI coding agents & MCP** | Millisecond native pre-execution hooks across **9 AI coding hosts** enforce secret/DLP blocking (`ARC-DLP-001`), RFC 8785 JCS MCP schema pinning, tool-poisoning quarantine (`ARC-MCP-POISON-001`), deterministic loop/sub-agent circuit breakers (`ARC-CIRCUIT-001`), HMAC-chained audit trails, and Session Taint DAG tracking. |
+| **Malicious & hallucinated packages** | Zero-shell policy-gated preflight (`vexa sca wrap`) checks locally available signals, OpenSSF `MAL-*` advisories, slopsquatting heuristics, and OSV before `npm`, `pnpm`, `yarn`, `bun`, `pip`, `uv`, or `cargo` executes. Unavailable remote checks should be surfaced explicitly rather than treated as clean. |
+| **Uncontrolled AI coding agents & MCP** | Native pre-execution hooks for **selected Claude Code and Cursor events** (ordinary Cursor editor writes are not mediated) plus an explicitly wrapped MCP stdio broker (`--pin-schema` or dev-only `--allow-tofu`) enforce secret/DLP blocking (`ARC-DLP-001`), RFC 8785 JCS MCP schema pinning, tool-poisoning quarantine (`ARC-MCP-POISON-001`), deterministic loop/sub-agent circuit breakers (`ARC-CIRCUIT-001`), HMAC-chained audit trails, and Session Taint DAG tracking. Not an OS sandbox or universal DLP; `arc shield` is advisory-only. |
 | **Flaky CI security gates** | Deterministic exit-code contract (`0` pass, `1` gate failure, `2` config error, `3` incomplete data / advisory outage) so CI fails closed instead of silently passing on network errors. |
 | **Zero-code cloud privacy** | Local-first by default. Optional Vexa Cloud sync (`VexaFactsPayload` v2) transmits structured findings and SBOM/AI-BOM metadata — never raw source code, prompts, or unredacted secrets. |
 
@@ -150,7 +150,7 @@ Vexa uses a 3-tier CLI layout designed for clarity and multi-product growth:
 | `vexa arc scan-secrets` | Scan files, directories (`.gitignore`/`.arcignore`-aware, AST comment suppression), or stdin for leaked credentials with optional redaction |
 | `vexa arc shield` | Evaluate packages for OpenSSF `MAL-*`, AI slopsquatting/combosquatting (npm/PyPI/Cargo/Go), CISA KEV, EPSS, and OSV advisories |
 | `vexa arc protect` | Fail-closed MCP stdio / HTTP runtime proxy with process containment |
-| `vexa arc host` / `intercept` | Manage and execute pre-execution hooks across 9 AI coding hosts |
+| `vexa arc host` / `intercept` | Manage and execute pre-execution hooks for selected Claude Code & Cursor events (see [community-release-scope.md](docs/arc/community-release-scope.md)) |
 | `vexa arc policy` / `allow` | Sync Ed25519-signed org policies, run policy tests/simulations, and manage scoped allowlists |
 | `vexa arc ci-report` | Generate consolidated PR/CI security report (AI-BOM + secrets + policy + optional SCA) |
 | `vexa arc session` / `trace` / `test` | Inspect Session Taint DAGs, trace causal decision evidence, and run adversarial fixtures |
@@ -161,8 +161,8 @@ Vexa uses a 3-tier CLI layout designed for clarity and multi-product growth:
 
 ## Supported Ecosystems & AI Coding Hosts
 
-- **Dependency & Container Ecosystems:** Node.js (`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`), Python (`uv.lock`, `poetry.lock`, `requirements.txt`), Rust (`Cargo.lock` with feature-aware `cargo metadata` pruning & nested workspace license auditing), Go (`go.sum`), Java Maven (`pom.xml`), and Container OS (Alpine APK, Debian/Ubuntu DPKG, Distroless).
-- **AI Coding Hosts (`vexa arc host`):** Claude Code, Cursor, Codex CLI, Gemini CLI, Windsurf, GitHub Copilot, Cline, AWS Kiro, and OpenCode.
+- **Dependency & Container Ecosystems:** Tier 1 GA: Node.js (`package-lock.json` v2/v3, `npm-shrinkwrap.json`, `pnpm-lock.yaml` v5/v6/v9). Preview / Experimental: Yarn (`yarn.lock`), Python (`uv.lock`, `poetry.lock`, `requirements.txt`), Rust (`Cargo.lock`), Go (`go.sum`), Java Maven (`pom.xml`), and Container OS (Alpine APK, Debian/Ubuntu DPKG, Distroless). See [COMPATIBILITY_MATRIX.md](crates/vexa-sca/COMPATIBILITY_MATRIX.md).
+- **AI Coding Hosts (`vexa arc`):** Selected native hook events for **Claude Code** and **Cursor** (ordinary Cursor editor writes are not mediated). Windsurf and Cline have no native adapter (explicitly wrapped MCP stdio servers only). See [docs/arc/community-release-scope.md](docs/arc/community-release-scope.md) for the exact scope boundary.
 
 ---
 
@@ -216,7 +216,7 @@ See [docs/sca/cicd-integration.md](docs/sca/cicd-integration.md) for GitLab CI, 
 ```
 
 <details>
-<summary>Workspace Crates (11 crates)</summary>
+<summary>Workspace Crates (16 crates)</summary>
 
 | Crate | Responsibility |
 | :--- | :--- |
