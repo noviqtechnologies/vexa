@@ -3737,6 +3737,81 @@ fn maybe_sync_audit_to_cloud(
     )
 }
 
+fn format_audit_risk_reason(
+    exposed_secrets_count: usize,
+    mcp_servers: &[arc_discover::scanner::DiscoveredMcpServer],
+) -> String {
+    let mut drivers: Vec<String> = Vec::new();
+    if exposed_secrets_count > 0 {
+        drivers.push(format!("{exposed_secrets_count} exposed credential(s)"));
+    }
+    let crit_mcp = mcp_servers
+        .iter()
+        .filter(|s| {
+            matches!(
+                s.profile.band,
+                arc_core::mcp_profile::RiskBand::Critical | arc_core::mcp_profile::RiskBand::High
+            )
+        })
+        .count();
+    if crit_mcp > 0 {
+        drivers.push(format!("{crit_mcp} high/critical MCP server(s)"));
+    }
+    if drivers.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", drivers.join(", "))
+    }
+}
+
+fn is_generic_doc_filename(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "readme.md"
+            | "changelog.md"
+            | "license.md"
+            | "contributing.md"
+            | "command_compliance_report.md"
+    )
+}
+
+fn compact_parent_dir(path: &Path) -> String {
+    let parent = path
+        .parent()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    let sep = if parent.contains('\\') { '\\' } else { '/' };
+    let parts: Vec<&str> = parent
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.len() <= 2 {
+        parent
+    } else {
+        format!(
+            "...{sep}{}{sep}{}",
+            parts[parts.len() - 2],
+            parts[parts.len() - 1]
+        )
+    }
+}
+
+fn format_human_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.1} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.1} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 fn run_audit(
     path: &Path,
     workstation: bool,
@@ -3776,14 +3851,29 @@ fn run_audit(
                 let sync_status =
                     maybe_sync_audit_to_cloud(path, &report, true, no_upload, api_url);
                 if let Some(Err(ref e)) = sync_status {
-                    eprintln!(
-                        "[Arc Audit] Warning: Cloud inventory sync failed (local report unaffected): {e}"
-                    );
+                    if e.contains("401") || e.to_ascii_lowercase().contains("unauthorized") {
+                        eprintln!(
+                            "  Cloud Sync:      skipped (stored login token expired or invalid; run `vexa auth login` to refresh — local report is complete)"
+                        );
+                    } else {
+                        eprintln!("  Cloud Sync:      skipped ({e}; local report is complete)");
+                    }
                 }
                 if output_json {
                     let json_str = serde_json::to_string_pretty(&report).unwrap_or_default();
                     println!("{json_str}");
                 } else {
+                    let risk_reason =
+                        format_audit_risk_reason(report.exposed_secrets.len(), &report.mcp_servers);
+                    let sep = "──────────────────────────────────────────────────────────────────";
+                    println!("\n{sep}");
+                    println!("  VEXA ARC — WORKSTATION AI & MCP AUDIT");
+                    println!("{sep}");
+                    println!(
+                        "  Overall Risk:    {:?}{risk_reason}",
+                        report.overall_risk_band
+                    );
+                    println!("  Total Assets:    {}", report.total_assets);
                     println!("  Scanned Roots:   {}", report.scanned_locations.len());
                     println!(
                         "  Not Installed:   {} (absent host config directories)",
@@ -3793,8 +3883,7 @@ fn run_audit(
                         "  Skipped/Errors:  {} (budget/depth/permission limits)",
                         report.unscanned_locations.len()
                     );
-                    println!("  Total Assets:    {}", report.total_assets);
-                    println!("  Overall Risk:    {:?}", report.overall_risk_band);
+                    println!("{sep}");
                     if !report.mcp_servers.is_empty() {
                         println!(
                             "\n  [1] Discovered MCP Servers ({}):",
@@ -3802,33 +3891,63 @@ fn run_audit(
                         );
                         for s in report.mcp_servers.iter().take(25) {
                             println!(
-                                "    • {:<16} [transport: {:<8} risk: {:<8} score: {:<4}] (from: {})",
+                                "    • {:<20} [transport: {:<8} risk: {:<8} score: {:>4}/1000]",
                                 s.name,
                                 s.transport,
                                 format!("{:?}", s.profile.band).to_lowercase(),
                                 s.profile.composite_risk_score,
-                                s.source_file.display()
                             );
+                            println!("      source: {}", s.source_file.display());
                         }
                         if report.mcp_servers.len() > 25 {
                             println!("    ... and {} more", report.mcp_servers.len() - 25);
                         }
                     }
                     if !report.agent_skills.is_empty() {
+                        let (directives, generic_docs): (Vec<_>, Vec<_>) = report
+                            .agent_skills
+                            .iter()
+                            .partition(|sk| !is_generic_doc_filename(&sk.name));
+                        let hidden_note = if generic_docs.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({} generic docs hidden)", generic_docs.len())
+                        };
                         println!(
-                            "\n  [2] Agent Skills & Instruction Directives ({}):",
+                            "\n  [2] Agent Skills & Instruction Directives ({} total{hidden_note}):",
                             report.agent_skills.len()
                         );
-                        for sk in report.agent_skills.iter().take(25) {
-                            println!(
-                                "    • {:<24} ({} lines, sha256: {}...)",
-                                sk.name,
-                                sk.line_count,
-                                &sk.content_hash[..8]
-                            );
-                        }
-                        if report.agent_skills.len() > 25 {
-                            println!("    ... and {} more", report.agent_skills.len() - 25);
+                        let shown = if directives.is_empty() {
+                            &report.agent_skills[..report.agent_skills.len().min(20)]
+                        } else {
+                            &[]
+                        };
+                        if !directives.is_empty() {
+                            for sk in directives.iter().take(20) {
+                                println!(
+                                    "    • {:<28} ({:>4} lines, sha256: {}...)  {}",
+                                    sk.name,
+                                    sk.line_count,
+                                    &sk.content_hash[..8],
+                                    compact_parent_dir(&sk.file_path)
+                                );
+                            }
+                            if directives.len() > 20 {
+                                println!(
+                                    "    ... and {} more directive files (use --json for full list)",
+                                    directives.len() - 20
+                                );
+                            }
+                        } else {
+                            for sk in shown {
+                                println!(
+                                    "    • {:<28} ({:>4} lines, sha256: {}...)  {}",
+                                    sk.name,
+                                    sk.line_count,
+                                    &sk.content_hash[..8],
+                                    compact_parent_dir(&sk.file_path)
+                                );
+                            }
                         }
                     }
                     if !report.model_assets.is_empty() {
@@ -3838,9 +3957,12 @@ fn run_audit(
                         );
                         for m in report.model_assets.iter().take(25) {
                             println!(
-                                "    • {:<24} [format: {}] ({} bytes)",
-                                m.name, m.kind, m.size_bytes
+                                "    • {:<24} [format: {:<11} size: {:>8}]",
+                                m.name,
+                                m.kind,
+                                format_human_bytes(m.size_bytes)
                             );
+                            println!("      path: {}", m.file_path.display());
                         }
                         if report.model_assets.len() > 25 {
                             println!("    ... and {} more", report.model_assets.len() - 25);
@@ -3853,10 +3975,10 @@ fn run_audit(
                         );
                         for sec in report.exposed_secrets.iter().take(25) {
                             println!(
-                                "    • [{}] in {}: {}",
+                                "    • [{}] {}  ({})",
                                 sec.detector,
-                                sec.file_path.display(),
-                                sec.snippet
+                                sec.snippet,
+                                sec.file_path.display()
                             );
                         }
                         if report.exposed_secrets.len() > 25 {
@@ -3864,13 +3986,13 @@ fn run_audit(
                         }
                     }
                     if !report.not_installed_locations.is_empty() {
-                        println!("  Absent Host Paths:");
+                        println!("\n  Absent Host Paths:");
                         for p in &report.not_installed_locations {
                             println!("    - {}", p.display());
                         }
                     }
                     if !report.unscanned_locations.is_empty() {
-                        println!("  Skipped/Unscanned Paths:");
+                        println!("\n  Skipped/Unscanned Paths:");
                         for p in &report.unscanned_locations {
                             println!("    - {}", p.display());
                         }
@@ -3880,10 +4002,17 @@ fn run_audit(
                             .map(|id| format!(" [snapshot: {id}]"))
                             .unwrap_or_default();
                         println!(
-                            "  Cloud Sync:      uploaded AI-BOM snapshot to Vexa Cloud{suffix} (use --no-upload or ARC_OFFLINE=1 to skip)"
+                            "\n  Cloud Sync:      uploaded AI-BOM snapshot to Vexa Cloud{suffix} (use --no-upload or ARC_OFFLINE=1 to skip)"
                         );
                     }
+                    println!("\n{sep}");
                     println!("[Arc Audit] Workstation audit complete.");
+                    if !report.exposed_secrets.is_empty() {
+                        println!(
+                            "  Next step: rotate the {} exposed credential(s) above or remove stale backup files.",
+                            report.exposed_secrets.len()
+                        );
+                    }
                 }
                 return true;
             }
@@ -3951,7 +4080,11 @@ fn run_audit(
         report.scan_duration_ms
     );
     println!("Total AI Assets:    {}", report.total_assets);
-    println!("Overall Risk Band:  {:?}", report.overall_risk_band);
+    println!(
+        "Overall Risk Band:  {:?}{}",
+        report.overall_risk_band,
+        format_audit_risk_reason(report.exposed_secrets.len(), &report.mcp_servers)
+    );
     println!("-------------------------------------------------------");
 
     println!(
@@ -3999,9 +4132,12 @@ fn run_audit(
     } else {
         for m in &report.model_assets {
             println!(
-                "  • {:<24} [format: {}] ({} bytes)",
-                m.name, m.kind, m.size_bytes
+                "  • {:<24} [format: {:<11} size: {:>8}]",
+                m.name,
+                m.kind,
+                format_human_bytes(m.size_bytes)
             );
+            println!("    path: {}", m.file_path.display());
         }
     }
 

@@ -174,6 +174,14 @@ pub fn detector_metadata(detector: &str) -> SecretRuleMeta {
             sink_symbol: "SECURITY_API_TOKEN",
             remediation: "Revoke this scanner API token immediately and inject it via CI secrets.",
         },
+        "SEC-VXA-002" => SecretRuleMeta {
+            detector: "SEC-VXA-002",
+            cwe: "CWE-798",
+            title: "Hardcoded Vexa Virtual Key",
+            severity: "HIGH",
+            sink_symbol: "VEXA_VIRTUAL_KEY",
+            remediation: "Rotate this Vexa virtual key immediately and inject it via runtime secret management.",
+        },
         _ => SecretRuleMeta {
             detector: "SEC-UNK-001",
             cwe: "CWE-798",
@@ -389,15 +397,20 @@ impl SecretScanEngine {
             });
         }
 
-        // OpenAI Key (exclude Anthropic `sk-ant-` keys already reported under SEC-ANT-001)
+        // OpenAI Key (exclude Anthropic `sk-ant-` and Vexa virtual `sk-vex-` keys)
         for mat in self.regex_openai.find_iter(text) {
             let raw = mat.as_str();
             if raw.starts_with("sk-ant-") {
                 continue;
             }
             let prefix = &raw[..raw.len().min(7)];
+            let detector = if raw.starts_with("sk-vex-") {
+                "SEC-VXA-002"
+            } else {
+                "SEC-OAI-001"
+            };
             findings.push(SecretFinding {
-                detector: "SEC-OAI-001",
+                detector,
                 start: mat.start(),
                 end: mat.end(),
                 confidence: 95,
@@ -682,6 +695,19 @@ mod tests {
             ctx_findings.len(),
             1,
             "commented token must be suppressed by AST context while live token is kept"
+        );
+    }
+
+    #[test]
+    fn test_vexa_virtual_key_not_mislabeled_as_openai() {
+        let engine = SecretScanEngine::new();
+        let vkey = concat!("sk-vex-", "0123456789abcdef0123456789abcdef73d1");
+        let findings = engine.scan(vkey.as_bytes());
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].detector, "SEC-VXA-002");
+        assert_eq!(
+            detector_metadata("SEC-VXA-002").title,
+            "Hardcoded Vexa Virtual Key"
         );
     }
 }
