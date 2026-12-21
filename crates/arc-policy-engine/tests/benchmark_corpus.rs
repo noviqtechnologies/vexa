@@ -67,7 +67,13 @@ fn arc_benchmark_corpus_reports_honest_metrics() {
     let mut fp_ids = Vec::new();
 
     for (idx, case) in corpus.cases.iter().enumerate() {
-        let synth_slack = ["xoxb", "123456789012", "1234567890123", "abcdefGHIJKLmnopQRSTuvwx"].join("-");
+        let synth_slack = [
+            "xoxb",
+            "123456789012",
+            "1234567890123",
+            "abcdefGHIJKLmnopQRSTuvwx",
+        ]
+        .join("-");
         let expanded_input = case.input.replace("{{SYNTH_SLACK_TOKEN}}", &synth_slack);
         let action = match case.kind.as_str() {
             "prompt" => Action::PromptSubmit {
