@@ -648,7 +648,7 @@ impl SessionTaintDag {
             Some(Explanation::new(
                 reason,
                 options,
-                Some("https://docs.vexa.ai/arc/policies/ARC-LTT-001".to_string()),
+                Some("https://vexasec.io/arc/docs#ARC-LTT-001".to_string()),
             ))
         } else {
             None

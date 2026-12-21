@@ -760,9 +760,9 @@ fn read_policy_mode_label(policy_path: &Path) -> String {
     }
 }
 
-/// Labels installed host hooks accurately with verified primary vs. preview status.
+/// Labels installed host hooks accurately with verified GA vs. preview status.
 fn format_host_with_tier(host: &str) -> String {
-    if matches!(host, "claude-code" | "cursor") {
+    if matches!(host, "claude-code" | "cursor" | "codex-cli" | "gemini-cli") {
         host.to_string()
     } else {
         format!("{host} (preview)")
@@ -870,8 +870,13 @@ mod tests {
     fn format_host_with_tier_distinguishes_primary_and_preview() {
         assert_eq!(format_host_with_tier("claude-code"), "claude-code");
         assert_eq!(format_host_with_tier("cursor"), "cursor");
-        assert_eq!(format_host_with_tier("codex-cli"), "codex-cli (preview)");
-        assert_eq!(format_host_with_tier("gemini-cli"), "gemini-cli (preview)");
+        assert_eq!(format_host_with_tier("codex-cli"), "codex-cli");
+        assert_eq!(format_host_with_tier("gemini-cli"), "gemini-cli");
+        assert_eq!(
+            format_host_with_tier("github-copilot"),
+            "github-copilot (preview)"
+        );
+        assert_eq!(format_host_with_tier("cline"), "cline (preview)");
     }
 
     #[test]

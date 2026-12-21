@@ -88,14 +88,14 @@ mod tests {
                 "Run local unit tests instead.".to_string(),
                 "Strip secrets before calling external tools.".to_string(),
             ],
-            Some("https://docs.vexa.ai/arc/policies/ltt".to_string()),
+            Some("https://vexasec.io/arc/docs#ltt".to_string()),
         );
 
         let text = expl.format_text(&rule);
         assert!(text.contains("ARC-LTT-001"));
         assert!(text.contains("Lethal Trifecta detected."));
         assert!(text.contains("1. Run local unit tests instead."));
-        assert!(text.contains("https://docs.vexa.ai/arc/policies/ltt"));
+        assert!(text.contains("https://vexasec.io/arc/docs#ltt"));
     }
 
     #[test]

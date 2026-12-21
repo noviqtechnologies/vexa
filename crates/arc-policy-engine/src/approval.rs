@@ -165,7 +165,7 @@ impl ApprovalStore {
                         "Wait at least 60 seconds before initiating additional approval requests.".to_string(),
                         "Review automated agent retry loops to avoid rapid-fire unapproved tool invocations.".to_string(),
                     ],
-                    Some("https://docs.vexa.ai/arc/policies/ARC-AUTH-RATE-LIMITED".to_string()),
+                    Some("https://vexasec.io/arc/docs#ARC-AUTH-RATE-LIMITED".to_string()),
                 ),
             })
         } else {
@@ -696,7 +696,7 @@ impl ApprovalManager {
             explanation: Explanation::new(
                 "ApprovalStore mutex poisoned (fail-closed).",
                 vec!["Restart the Arc broker process to restore clean approval state.".to_string()],
-                Some("https://docs.vexa.ai/arc/policies/ARC-EVAL-ERR-001".to_string()),
+                Some("https://vexasec.io/arc/docs#ARC-EVAL-ERR-001".to_string()),
             ),
         })
     }
@@ -745,7 +745,7 @@ impl ApprovalManager {
                             "Wait until the 15-minute rate-lockout expires before attempting this action again.".to_string(),
                             "Inspect agent tool request parameters for unintended operations.".to_string(),
                         ],
-                        Some("https://docs.vexa.ai/arc/policies/ARC-AUTH-LOCKED-OUT".to_string()),
+                        Some("https://vexasec.io/arc/docs#ARC-AUTH-LOCKED-OUT".to_string()),
                     ),
                 });
             }
@@ -777,7 +777,7 @@ impl ApprovalManager {
                         "Run in an interactive desktop session with GUI display capabilities (WinSta0 on Windows, DISPLAY/WAYLAND on Linux, WindowServer on macOS).".to_string(),
                         "Use host IDE delegation (Claude Code / Cursor) for interactive approval in remote sessions.".to_string(),
                     ],
-                    Some("https://docs.vexa.ai/arc/policies/ARC-AUTH-HEADLESS-UNSUPPORTED".to_string()),
+                    Some("https://vexasec.io/arc/docs#ARC-AUTH-HEADLESS-UNSUPPORTED".to_string()),
                 ),
             });
         }
@@ -852,7 +852,7 @@ impl ApprovalManager {
                                     "Ensure you enter the exact 6-digit PIN displayed in the confirmation dialog.".to_string(),
                                     "Wait for the 15-minute lockout period to elapse before retrying.".to_string(),
                                 ],
-                                Some("https://docs.vexa.ai/arc/policies/ARC-AUTH-PIN-EXHAUSTED".to_string()),
+                                Some("https://vexasec.io/arc/docs#ARC-AUTH-PIN-EXHAUSTED".to_string()),
                             ),
                         });
                     }
@@ -866,7 +866,7 @@ impl ApprovalManager {
                             vec![
                                 "The requested agent tool invocation was rejected by the operator.".to_string(),
                             ],
-                            Some("https://docs.vexa.ai/arc/policies/ARC-AUTH-USER-CANCELLED".to_string()),
+                            Some("https://vexasec.io/arc/docs#ARC-AUTH-USER-CANCELLED".to_string()),
                         ),
                     });
                 }
@@ -881,7 +881,7 @@ impl ApprovalManager {
                             vec![
                                 "Respond to the authorization modal within the 5-minute expiry window.".to_string(),
                             ],
-                            Some("https://docs.vexa.ai/arc/policies/ARC-AUTH-TIMEOUT".to_string()),
+                            Some("https://vexasec.io/arc/docs#ARC-AUTH-TIMEOUT".to_string()),
                         ),
                     });
                 }
@@ -893,10 +893,7 @@ impl ApprovalManager {
                             format!("Failed to present OS authorization dialog: {err}"),
                             vec!["Verify GUI display permissions and desktop availability."
                                 .to_string()],
-                            Some(
-                                "https://docs.vexa.ai/arc/policies/ARC-AUTH-SPAWN-ERROR"
-                                    .to_string(),
-                            ),
+                            Some("https://vexasec.io/arc/docs#ARC-AUTH-SPAWN-ERROR".to_string()),
                         ),
                     });
                 }

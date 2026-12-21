@@ -300,7 +300,7 @@ impl McpStdioBroker {
             explanation: Explanation::new(
                 summary,
                 options,
-                Some(format!("https://docs.vexa.ai/arc/policies/{rule}")),
+                Some(format!("https://vexasec.io/arc/docs#{rule}")),
             ),
         }
     }

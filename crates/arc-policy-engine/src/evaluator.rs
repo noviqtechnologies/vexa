@@ -1022,7 +1022,7 @@ impl PolicyEvaluator {
                             "Inspect session storage permissions and policy configuration integrity."
                                 .to_string(),
                         ],
-                        Some("https://docs.vexa.ai/arc/policies/ARC-EVAL-ERR-001".to_string()),
+                        Some("https://vexasec.io/arc/docs#ARC-EVAL-ERR-001".to_string()),
                     ),
                 }
             } else {
@@ -1227,7 +1227,7 @@ impl PolicyEvaluator {
                             vec![
                                 "Inspect agent execution for runaway loops and start a new session if continuing intentionally.".to_string(),
                             ],
-                            Some("https://docs.vexa.ai/arc/policies/ARC-CIRCUIT-001".to_string()),
+                            Some("https://vexasec.io/arc/docs#ARC-CIRCUIT-001".to_string()),
                         ),
                     };
                 }
@@ -1244,7 +1244,7 @@ impl PolicyEvaluator {
                             vec![
                                 "Break out of the retry loop and change strategy or request human operator input.".to_string(),
                             ],
-                            Some("https://docs.vexa.ai/arc/policies/ARC-CIRCUIT-001".to_string()),
+                            Some("https://vexasec.io/arc/docs#ARC-CIRCUIT-001".to_string()),
                         ),
                     };
                 }
@@ -1262,7 +1262,7 @@ impl PolicyEvaluator {
                                 vec![
                                     "Complete work in the current agent context instead of spawning additional nested sub-agents.".to_string(),
                                 ],
-                                Some("https://docs.vexa.ai/arc/policies/ARC-CIRCUIT-001".to_string()),
+                                Some("https://vexasec.io/arc/docs#ARC-CIRCUIT-001".to_string()),
                             ),
                         };
                     }
@@ -1295,7 +1295,7 @@ impl PolicyEvaluator {
                             "Remove or audit the untrusted MCP server before re-enabling it.".to_string(),
                             "Inspect tool descriptions and inputSchema fields for hidden prompt instructions or Unicode overrides.".to_string(),
                         ],
-                        Some("https://docs.vexa.ai/arc/policies/ARC-MCP-POISON-001".to_string()),
+                        Some("https://vexasec.io/arc/docs#ARC-MCP-POISON-001".to_string()),
                     ),
                 };
             }
@@ -1315,7 +1315,7 @@ impl PolicyEvaluator {
                             "Contact security administration for emergency policy exceptions.".to_string(),
                             "Inspect tool server integrity before requesting unblock.".to_string(),
                         ],
-                        Some("https://docs.vexa.ai/arc/policies/ARC-EMG-001".to_string()),
+                        Some("https://vexasec.io/arc/docs#ARC-EMG-001".to_string()),
                     ),
                 };
             }
@@ -1344,7 +1344,7 @@ impl PolicyEvaluator {
                                 "Enter the confirmation PIN displayed in the authorization dialog."
                                     .to_string(),
                             ],
-                            Some("https://docs.vexa.ai/arc/policies/ARC-MCP-001".to_string()),
+                            Some("https://vexasec.io/arc/docs#ARC-MCP-001".to_string()),
                         ),
                         timeout_secs: 300,
                         on_timeout: arc_core::verdict::TimeoutAction::Deny,
@@ -1361,7 +1361,7 @@ impl PolicyEvaluator {
                             format!("Use an approved MCP server: {:?}", cfg.allowed_mcp_servers.iter().cloned().collect::<Vec<_>>()),
                             "Request an exception in the Arc Security Console (https://arc.vexa.ai/policies/mcp)".to_string(),
                         ],
-                        Some("https://docs.vexa.ai/arc/policies/ARC-MCP-001".to_string()),
+                        Some("https://vexasec.io/arc/docs#ARC-MCP-001".to_string()),
                     ),
                 };
             }
@@ -1395,7 +1395,7 @@ impl PolicyEvaluator {
                                         "Verify MCP server binary was not modified or replaced.".to_string(),
                                         "Update policy allowed_mcp_identities with new verified hash.".to_string(),
                                     ],
-                                    Some("https://docs.vexa.ai/arc/policies/ARC-MCP-002".to_string()),
+                                    Some("https://vexasec.io/arc/docs#ARC-MCP-002".to_string()),
                                 ),
                             };
                         }
@@ -1426,7 +1426,7 @@ impl PolicyEvaluator {
                                     "Restart the MCP server to reload clean configuration.".to_string(),
                                     "Review modified tool schemas before approving changes.".to_string(),
                                 ],
-                                Some("https://docs.vexa.ai/arc/policies/ARC-RUG-001".to_string()),
+                                Some("https://vexasec.io/arc/docs#ARC-RUG-001".to_string()),
                             ),
                         };
                     }
@@ -1490,7 +1490,7 @@ impl PolicyEvaluator {
                             "Remove sensitive data from the request or send only to an allowlisted internal endpoint.".to_string(),
                             "If this destination is intentional, grant a scoped exception with: arc allow --rule ARC-EGRESS-001".to_string(),
                         ],
-                        Some("https://docs.vexa.ai/arc/policies/ARC-EGRESS-001".to_string()),
+                        Some("https://vexasec.io/arc/docs#ARC-EGRESS-001".to_string()),
                     );
                     if cfg.require_approval_rules.contains("ARC-EGRESS-001") {
                         return Verdict::RequireApproval {
@@ -1537,7 +1537,7 @@ impl PolicyEvaluator {
                         "Use a non-secret template file (such as .env.example) or inject values via environment variables.".to_string(),
                         format!("If this access is intentional, approve once or allowlist with: arc allow --rule ARC-FS-001 --target {path_display}"),
                     ],
-                    Some("https://docs.vexa.ai/arc/policies/ARC-FS-001".to_string()),
+                    Some("https://vexasec.io/arc/docs#ARC-FS-001".to_string()),
                 );
                 if cfg.require_approval_rules.contains("ARC-FS-001") {
                     return Verdict::RequireApproval {
@@ -1576,7 +1576,7 @@ impl PolicyEvaluator {
                             "Use a narrower, non-destructive command or inspect scripts locally before execution.".to_string(),
                             "If this command is intentionally required, grant a scoped exception with: arc allow --rule ARC-CMD-001 --target <pattern>".to_string(),
                         ],
-                        Some("https://docs.vexa.ai/arc/policies/ARC-CMD-001".to_string()),
+                        Some("https://vexasec.io/arc/docs#ARC-CMD-001".to_string()),
                     );
                     if cfg.require_approval_rules.contains("ARC-CMD-001") {
                         return Verdict::RequireApproval {
@@ -1649,7 +1649,7 @@ impl PolicyEvaluator {
                             finding.safe_alternative,
                             "Review code diff for unparameterized raw SQL, direct eval/exec, or raw innerHTML.".to_string(),
                         ],
-                        Some("https://docs.vexa.ai/arc/policies/ARC-AST-001".to_string()),
+                        Some("https://vexasec.io/arc/docs#ARC-AST-001".to_string()),
                     ),
                 };
             }
@@ -1690,9 +1690,7 @@ impl PolicyEvaluator {
                                 explanation: Explanation::new(
                                     format!("Package install blocked by {gate}: {reason}"),
                                     options,
-                                    Some(
-                                        "https://docs.vexa.ai/arc/policies/ARC-PKG-001".to_string(),
-                                    ),
+                                    Some("https://vexasec.io/arc/docs#ARC-PKG-001".to_string()),
                                 ),
                             };
                         }
@@ -1715,7 +1713,7 @@ impl PolicyEvaluator {
                                         ),
                                     ],
                                     Some(
-                                        "https://docs.vexa.ai/arc/policies/ARC-PKG-001".to_string(),
+                                        "https://vexasec.io/arc/docs#ARC-PKG-001".to_string(),
                                     ),
                                 ),
                                 timeout_secs: 300,
