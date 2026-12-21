@@ -542,7 +542,7 @@ pub fn execute_init(
                 display_path
             );
             eprintln!(
-                "[Arc Init] Tip: Run `arc init` inside a project repository for project-scoped policy & repo audit."
+                "[Arc Init] Tip: Run `vexa arc init` inside a project repository for project-scoped policy & repo audit."
             );
         }
         scanner
@@ -642,8 +642,9 @@ pub fn run_init(path: &Path, host: &str, audit_mode: bool, json: bool) -> bool {
             "project"
         }
     );
+    let policy_mode_label = read_policy_mode_label(&summary.policy_path);
     println!(
-        "Policy:          {} ({})",
+        "Policy:          {} ({}, mode: {policy_mode_label})",
         summary.policy_path.display(),
         if summary.policy_created {
             if summary.audit_mode {
@@ -660,7 +661,12 @@ pub fn run_init(path: &Path, host: &str, audit_mode: bool, json: bool) -> bool {
         if summary.installed_hosts.is_empty() {
             "none".to_string()
         } else {
-            summary.installed_hosts.join(", ")
+            summary
+                .installed_hosts
+                .iter()
+                .map(|h| format_host_with_tier(h))
+                .collect::<Vec<_>>()
+                .join(", ")
         }
     );
     if !summary.mcp_registered.is_empty() {
@@ -691,20 +697,28 @@ pub fn run_init(path: &Path, host: &str, audit_mode: bool, json: bool) -> bool {
     }
     println!(
         "Exposed Secrets: {}",
-        format_exposed_secrets_line(
+        format_exposed_secrets_line_for_scope(
             summary.exposed_secrets,
             summary.files_scanned,
             summary.scan_duration_ms,
             summary.truncated,
+            summary.is_workstation_scope,
         )
     );
     for w in &summary.hook_warnings {
         println!("[WARN] {w}");
     }
     println!("\nNext steps:");
-    println!("  • Run `vexa arc audit` for full AI asset & MCP risk details");
-    println!("  • Run `vexa sca scan` to check dependencies for vulnerabilities");
-    println!("  • Run `vexa arc ci-report --sca` for unified SCA + SAST + Secrets + AI CI gate");
+    if summary.is_workstation_scope {
+        println!("  • Run `vexa arc audit --workstation` for full AI asset & MCP risk details");
+        println!("  • Run `vexa arc init` inside a project repository for project-scoped policy & SCA checks");
+    } else {
+        println!("  • Run `vexa arc audit` for full AI asset & MCP risk details");
+        println!("  • Run `vexa sca scan` to check dependencies for vulnerabilities");
+        println!(
+            "  • Run `vexa arc ci-report --sca` for unified SCA + SAST + Secrets + AI CI gate"
+        );
+    }
     println!("  • Run `vexa arc setup` to connect to Vexa Cloud via browser approval (pass `--api-url <URL>` for dev/self-hosted, or `--token <PAT>` for CI/headless)");
     println!("=======================================================\n");
 
@@ -729,6 +743,32 @@ fn summarize_project_discovery(report: &AuditReport) -> (usize, usize, usize) {
     (mcp_servers, agent_skills, model_assets)
 }
 
+/// Reads the active policy mode (`observe` / `enforce` / `audit`) for display in `vexa arc init`.
+/// Legacy policies that omit `"mode"` deserialize as `enforce` so existing enforcement is never misrepresented.
+fn read_policy_mode_label(policy_path: &Path) -> String {
+    let raw = match std::fs::read_to_string(policy_path) {
+        Ok(s) => s,
+        Err(_) => return "unknown".to_string(),
+    };
+    let val: serde_json::Value = match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(_) => return "unknown".to_string(),
+    };
+    match val.get("mode").and_then(|m| m.as_str()) {
+        Some(mode) => mode.to_ascii_lowercase(),
+        None => "enforce".to_string(),
+    }
+}
+
+/// Labels installed host hooks accurately with verified primary vs. preview status.
+fn format_host_with_tier(host: &str) -> String {
+    if matches!(host, "claude-code" | "cursor") {
+        host.to_string()
+    } else {
+        format!("{host} (preview)")
+    }
+}
+
 /// Formats the `Exposed Secrets:` summary line, rendering a lower-bound `N+` indicator
 /// whenever a bounded quick-scan was capped so partial results are never mistaken for totals.
 pub fn format_exposed_secrets_line(
@@ -737,9 +777,24 @@ pub fn format_exposed_secrets_line(
     duration_ms: u64,
     truncated: bool,
 ) -> String {
+    format_exposed_secrets_line_for_scope(count, files_scanned, duration_ms, truncated, false)
+}
+
+fn format_exposed_secrets_line_for_scope(
+    count: usize,
+    files_scanned: usize,
+    duration_ms: u64,
+    truncated: bool,
+    workstation_scope: bool,
+) -> String {
     if truncated {
+        let audit_cmd = if workstation_scope {
+            "vexa arc audit --workstation"
+        } else {
+            "vexa arc audit"
+        };
         format!(
-            "{count}+ finding(s) (partial scan: {files_scanned} files in {duration_ms} ms; capped — run `arc audit` for full scan)"
+            "{count}+ finding(s) (partial scan: {files_scanned} files in {duration_ms} ms; capped — run `{audit_cmd}` for full scan)"
         )
     } else {
         format!("{count} finding(s) (scanned {files_scanned} files in {duration_ms} ms)")
@@ -801,8 +856,22 @@ mod tests {
         let partial = format_exposed_secrets_line(9, 5000, 310, true);
         assert_eq!(
             partial,
-            "9+ finding(s) (partial scan: 5000 files in 310 ms; capped — run `arc audit` for full scan)"
+            "9+ finding(s) (partial scan: 5000 files in 310 ms; capped — run `vexa arc audit` for full scan)"
         );
+
+        let workstation_partial = format_exposed_secrets_line_for_scope(7, 7385, 2771, true, true);
+        assert_eq!(
+            workstation_partial,
+            "7+ finding(s) (partial scan: 7385 files in 2771 ms; capped — run `vexa arc audit --workstation` for full scan)"
+        );
+    }
+
+    #[test]
+    fn format_host_with_tier_distinguishes_primary_and_preview() {
+        assert_eq!(format_host_with_tier("claude-code"), "claude-code");
+        assert_eq!(format_host_with_tier("cursor"), "cursor");
+        assert_eq!(format_host_with_tier("codex-cli"), "codex-cli (preview)");
+        assert_eq!(format_host_with_tier("gemini-cli"), "gemini-cli (preview)");
     }
 
     #[test]
