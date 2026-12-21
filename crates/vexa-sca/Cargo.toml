@@ -34,13 +34,11 @@ clap = { workspace = true }
 semver = { workspace = true }
 chrono = { workspace = true }
 sha2 = { workspace = true }
-blake3 = { workspace = true }
 hex = { workspace = true }
 regex = { workspace = true }
 walkdir = { workspace = true }
 toml = { workspace = true }
 roxmltree = { workspace = true }
-zeroize = { workspace = true }
 ed25519-dalek = { workspace = true }
 colored = { workspace = true }
 tar = { workspace = true }

@@ -123,7 +123,6 @@ dependencies = [
  "serde_jcs",
  "serde_json",
  "sha2",
- "thiserror 1.0.69",
  "tokio",
  "uuid",
  "vexa-core",
@@ -155,10 +154,8 @@ dependencies = [
  "hex",
  "ignore",
  "serde",
- "serde_jcs",
  "serde_json",
  "sha2",
- "thiserror 1.0.69",
  "uuid",
  "vexa-core",
  "vexa-sca",
@@ -169,12 +166,10 @@ name = "arc-dlp"
 version = "1.16.5"
 dependencies = [
  "aho-corasick",
- "hex",
  "regex",
  "serde",
  "serde_json",
  "sha2",
- "thiserror 1.0.69",
  "uuid",
  "vexa-core",
  "zeroize",
@@ -188,7 +183,6 @@ dependencies = [
  "chrono",
  "hex",
  "libc",
- "regex",
  "reqwest",
  "serde",
  "serde_json",
@@ -237,7 +231,6 @@ dependencies = [
  "serde_jcs",
  "serde_json",
  "sha2",
- "thiserror 1.0.69",
  "uuid",
  "vexa-schema",
 ]
@@ -258,12 +251,6 @@ dependencies = [
  "tokio",
  "uuid",
 ]
-
-[[package]]
-name = "arrayvec"
-version = "0.7.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "atomic-waker"
@@ -296,19 +283,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 dependencies = [
  "serde_core",
-]
-
-[[package]]
-name = "blake3"
-version = "1.8.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "64c0e36294adc8db531500e3f2b8ec75c4af9177271e9c6d33f93609d56e57cd"
-dependencies = [
- "arrayvec",
- "cc",
- "cfg-if",
- "constant_time_eq",
- "cpufeatures",
 ]
 
 [[package]]
@@ -478,15 +452,6 @@ name = "const-oid"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
-
-[[package]]
-name = "constant_time_eq"
-version = "0.6.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
-dependencies = [
- "rustversion",
-]
 
 [[package]]
 name = "core-foundation-sys"
@@ -2761,7 +2726,6 @@ dependencies = [
 name = "vexa-sca"
 version = "1.16.5"
 dependencies = [
- "blake3",
  "chrono",
  "clap",
  "colored",
@@ -2790,7 +2754,6 @@ dependencies = [
  "vexa-schema",
  "vexa-secrets",
  "walkdir",
- "zeroize",
 ]
 
 [[package]]
@@ -2801,7 +2764,6 @@ dependencies = [
  "serde_json",
  "toml",
  "vexa-ast",
- "vexa-schema",
  "vexa-secrets",
 ]
 
