@@ -1106,7 +1106,8 @@ fn test_cli_provenance_trust_separation_matrix() {
         let mut cmd = Command::new(arc_bin);
         cmd.current_dir(&policy_dir)
             .env("HOME", &policy_dir)
-            .env("USERPROFILE", &policy_dir);
+            .env("USERPROFILE", &policy_dir)
+            .env("ARC_TELEMETRY_DIR", policy_dir.join("telemetry"));
         cmd
     };
 
@@ -2912,6 +2913,7 @@ fn test_v14_native_hook_dlp_blocks_secrets_and_init_policy_protects_paths_comman
                 "--session-dir",
                 session_dir.to_str().unwrap(),
             ])
+            .env("ARC_TELEMETRY_DIR", temp_dir.join("telemetry"))
             .current_dir(&temp_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -4167,6 +4169,7 @@ fn test_all_nine_native_host_adapters_e2e_lifecycle_and_enforcement() {
     let run_hook = |host: &str, payload: serde_json::Value| {
         let mut child = Command::new(arc_bin)
             .args(["intercept", "hook", "--host", host])
+            .env("ARC_TELEMETRY_DIR", temp_dir.join("telemetry"))
             .current_dir(&temp_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

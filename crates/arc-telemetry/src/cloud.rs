@@ -619,6 +619,9 @@ pub fn spool_arc_event(
     event: &crate::TelemetryEvent,
     repo_name: Option<&str>,
 ) -> Result<(), String> {
+    if cfg!(test) && std::env::var_os("ARC_TELEMETRY_DIR").is_none() {
+        return Ok(());
+    }
     use std::io::Write;
     let path = cloud_spool_path();
     if let Some(parent) = path.parent() {
@@ -845,6 +848,9 @@ pub fn cloud_inventory_spool_path() -> PathBuf {
 /// Persists a failed AI-BOM inventory snapshot locally (deduplicated by `(source_type, source_name)`,
 /// capped to 10 snapshots) so `arc telemetry flush` can deliver it on the next online run.
 pub fn spool_arc_inventory(payload: &serde_json::Value) -> Result<(), String> {
+    if cfg!(test) && std::env::var_os("ARC_TELEMETRY_DIR").is_none() {
+        return Ok(());
+    }
     let path = cloud_inventory_spool_path();
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
