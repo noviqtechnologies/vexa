@@ -115,10 +115,8 @@ impl PolicyTrustStore {
 
         let mut key = [0u8; 32];
         let rng = ring::rand::SystemRandom::new();
-        if ring::rand::SecureRandom::fill(&rng, &mut key).is_err() {
-            key[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-            key[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-        }
+        ring::rand::SecureRandom::fill(&rng, &mut key)
+            .expect("OS CSPRNG failure: refusing to generate trust-store HMAC key");
 
         if fs::create_dir_all(&arc_dir).is_ok() {
             #[cfg(unix)]

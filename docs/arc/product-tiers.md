@@ -6,7 +6,7 @@
 ## Current Availability
 
 - **Community Core / Free Tier:** Available now under Apache-2.0 for local CLI use, plus **Vexa Arc Personal Cloud** (1 developer seat, up to 2 workstations, 1 private repo, 4 public repos, 500 Console CI scans/month, 14-day redacted telemetry retention, local `.arc/policy.json` guardrails).
-- **Team (Early Access / Beta):** Available at **\$19 / active developer seat / month** (**\$15 / seat / month** billed annually at \$180/seat/yr; **3-seat minimum**; read-only Console viewers are free). Bundles both **Vexa Arc** and **Vexa SCA** across unlimited enrolled workstations, Ed25519-signed organization policy distribution (`arc policy sync`), key rotation & revocation, centralized MCP governance, Threat Radar, and **90-day** redacted event/posture retention.
+- **Team (Early Access / Beta):** Available at **\$19 / active developer seat / month** (**\$15 / seat / month** billed annually at \$180/seat/yr; **3-seat minimum** enforced by `billing.rs` via `VEXA_TEAM_MIN_SEATS`; read-only Console viewers are free). Bundles both **Vexa Arc** and **Vexa SCA** across unlimited enrolled workstations, **5,000 CI scans/month**, Ed25519-signed organization policy distribution (`arc policy sync`), key rotation & revocation, centralized MCP governance, Threat Radar, and **90-day** redacted event/posture retention.
 - **Enterprise:** Future direction (SAML SSO/SCIM, 4-role RBAC + two-person HSM approval, SIEM streaming, regional data residency, 365-day retention, custom uptime/contractual SLAs). Not a standard GA offer yet.
 
 ## Tier Matrix
@@ -15,11 +15,11 @@
 | --- | --- | --- | --- |
 | **Pricing & Seat Minimum** | Free (Apache-2.0 local core + 1 Personal Cloud seat) | **\$19 / dev / mo** (**\$15 / dev / mo** annual) · **3-seat min** · free read-only viewers | Custom |
 | **Enrolled Workstations** | Unlimited local CLI · up to **2** Cloud workstations | **Unlimited** team workstations | Unlimited |
-| **Repositories & CI Scans** | 1 private repo · 4 public repos · 500 CI scans/mo | Unlimited repos & CI scans | Unlimited |
+| **Repositories & CI Scans** | 1 private repo · 4 public repos · 500 CI scans/mo | Unlimited repos · **5,000 CI scans/mo** | Unlimited |
 | **Policy & Trust Root** | Local `.arc/policy.json` & `.arc/mcp-pins.lock` | **Ed25519 signed org policies** anchored via `arc policy trust-init` / `arc setup --root-key`, signed key rotation & revocation | Custom KMS/HSM & two-person approval |
 | **RBAC & Access** | Personal account + up to 5 scoped API tokens | **Admin** + **Member** + repo-scoped **CI Tokens** | SAML SSO / SCIM + 4-role RBAC |
 | **Data Retention & Deletion** | Zero source-code / zero secret retention · **14-day** event/posture retention | Zero source-code / zero secret retention · **90-day** event/posture retention · **30-day** hard delete on org cancellation | Configurable (up to 365+ days) |
-| **Host Coverage** | Claude Code & Cursor (Verified via hook fixtures & CLI probes); Codex CLI, Gemini CLI, Windsurf (Preview) | Same host matrix; Team graduation to GA requires live multi-OS authenticated Claude Code & Cursor evidence | Multi-OS enterprise validation |
+| **Host Coverage** | Claude Code, Cursor, Codex CLI & Gemini CLI (selected native hook events; Windows `win32-x64` transcript recorded, macOS/Linux user-validated 2026-12-21); Copilot, Cline, Kiro, Windsurf, OpenCode (Preview) | Same host matrix; Team graduation to GA requires archived multi-OS release transcripts | Multi-OS enterprise validation |
 | **Support & Availability** | Community GitHub issues | Business-hours (8x5) email/Slack support (1 business day target); local enforcement continues fail-closed offline | Dedicated SLA |
 
 ## Data Retention & Deletion Policy

@@ -1,0 +1,78 @@
+name: Arc Cross-OS Host Verification
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/arc-*/**"
+      - "crates/vexa-cli/**"
+      - "tests/fixtures/arc_benchmark_corpus.json"
+      - ".github/workflows/arc-host-verify.yml"
+  pull_request:
+    paths:
+      - "crates/arc-*/**"
+      - "crates/vexa-cli/**"
+      - "tests/fixtures/arc_benchmark_corpus.json"
+      - ".github/workflows/arc-host-verify.yml"
+  workflow_dispatch:
+
+jobs:
+  verify-matrix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        host: [claude-code, codex-cli, gemini-cli, cursor]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Arc benchmark corpus
+        if: matrix.host == 'claude-code'
+        run: cargo test -p arc-policy-engine --test benchmark_corpus --locked -- --nocapture
+
+      - name: Build vexa CLI binary
+        run: cargo build -p vexa-cli --bin vexa --locked
+
+      - name: Verify host install, status, and uninstall (POSIX)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="$PWD/target/debug/vexa"
+          TMP="$(mktemp -d)"
+          trap 'rm -rf "$TMP"' EXIT
+          cd "$TMP"
+          git init -q
+          "$BIN" arc host install --host "${{ matrix.host }}" --scope project
+          "$BIN" arc host status --host "${{ matrix.host }}"
+          "$BIN" arc host uninstall --host "${{ matrix.host }}" --scope project
+
+      - name: Verify host install, status, and uninstall (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $Bin = Join-Path $PWD "target\debug\vexa.exe"
+          $Tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("vexa-verify-" + [System.Guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Path $Tmp | Out-Null
+          try {
+            Push-Location $Tmp
+            git init -q
+            & $Bin arc host install --host "${{ matrix.host }}" --scope project
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $Bin arc host status --host "${{ matrix.host }}"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $Bin arc host uninstall --host "${{ matrix.host }}" --scope project
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+            Remove-Item -Recurse -Force $Tmp -ErrorAction SilentlyContinue
+          }

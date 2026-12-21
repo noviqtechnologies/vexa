@@ -88,7 +88,7 @@ vexa sca wrap npm install lodash
 # 3. Audit workspace AI assets, MCP configs, and leaked secrets
 vexa arc audit
 
-# 4. Protect your project & install IDE hooks (Claude Code, Cursor, Copilot, etc.)
+# 4. Protect your project & install IDE hooks (Claude Code, Cursor, Codex CLI, Gemini CLI; other hosts preview)
 vexa arc init
 
 # 5. Launch the unified MCP server for AI coding assistants
@@ -291,7 +291,7 @@ cargo test --workspace --all-targets --locked
 | Product | Guides |
 | :--- | :--- |
 | **Vexa SCA** | [Overview](docs/sca/README.md) · [CLI Reference](docs/sca/cli-usage.md) · [CI/CD Integration](docs/sca/cicd-integration.md) · [Container Scanning](docs/sca/container-deployment.md) · [Architecture](docs/sca/open-source-sca.md) |
-| **Vexa Arc** | [Overview](docs/arc/README.md) · [User Guide](docs/arc/user-guide.md) · [Developer Guide](docs/arc/developer-guide.md) · [Product Tiers](docs/arc/product-tiers.md) |
+| **Vexa Arc** | [Overview](docs/arc/README.md) · [User Guide](docs/arc/user-guide.md) · [Developer Guide](docs/arc/developer-guide.md) · [Product Tiers](docs/arc/product-tiers.md) · [Verification & Benchmarks](docs/arc/verification/README.md) |
 | **Monorepo** | [Contributing Guide](CONTRIBUTING.md) · [npm Package README](npm/vexa/README.md) · [CI Workflow](.github/workflows/ci.yml) |
 
 ## License
