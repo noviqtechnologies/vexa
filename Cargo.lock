@@ -103,7 +103,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "arc-cli"
-version = "1.16.5"
+version = "1.17.0"
 dependencies = [
  "arc-core",
  "arc-discover",
@@ -131,7 +131,7 @@ dependencies = [
 
 [[package]]
 name = "arc-core"
-version = "1.16.5"
+version = "1.17.0"
 dependencies = [
  "bitflags",
  "chrono",
@@ -146,7 +146,7 @@ dependencies = [
 
 [[package]]
 name = "arc-discover"
-version = "1.16.5"
+version = "1.17.0"
 dependencies = [
  "arc-core",
  "arc-dlp",
@@ -163,7 +163,7 @@ dependencies = [
 
 [[package]]
 name = "arc-dlp"
-version = "1.16.5"
+version = "1.17.0"
 dependencies = [
  "aho-corasick",
  "regex",
@@ -177,7 +177,7 @@ dependencies = [
 
 [[package]]
 name = "arc-firewall"
-version = "1.16.5"
+version = "1.17.0"
 dependencies = [
  "arc-core",
  "chrono",
@@ -196,7 +196,7 @@ dependencies = [
 
 [[package]]
 name = "arc-hooks"
-version = "1.16.5"
+version = "1.17.0"
 dependencies = [
  "arc-core",
  "arc-dlp",
@@ -218,7 +218,7 @@ dependencies = [
 
 [[package]]
 name = "arc-policy-engine"
-version = "1.16.5"
+version = "1.17.0"
 dependencies = [
  "arc-core",
  "arc-dlp",
@@ -237,7 +237,7 @@ dependencies = [
 
 [[package]]
 name = "arc-telemetry"
-version = "1.16.5"
+version = "1.17.0"
 dependencies = [
  "arc-core",
  "arc-dlp",
@@ -2680,7 +2680,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vexa-ast"
-version = "1.16.5"
+version = "1.17.0"
 dependencies = [
  "oxc_allocator",
  "oxc_ast",
@@ -2693,7 +2693,7 @@ dependencies = [
 
 [[package]]
 name = "vexa-cli"
-version = "1.16.5"
+version = "1.17.0"
 dependencies = [
  "arc-cli",
  "clap",
@@ -2704,7 +2704,7 @@ dependencies = [
 
 [[package]]
 name = "vexa-core"
-version = "1.16.5"
+version = "1.17.0"
 dependencies = [
  "vexa-ast",
  "vexa-fs",
@@ -2715,7 +2715,7 @@ dependencies = [
 
 [[package]]
 name = "vexa-fs"
-version = "1.16.5"
+version = "1.17.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2724,7 +2724,7 @@ dependencies = [
 
 [[package]]
 name = "vexa-sca"
-version = "1.16.5"
+version = "1.17.0"
 dependencies = [
  "chrono",
  "clap",
@@ -2758,7 +2758,7 @@ dependencies = [
 
 [[package]]
 name = "vexa-sca-engine"
-version = "1.16.5"
+version = "1.17.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2769,7 +2769,7 @@ dependencies = [
 
 [[package]]
 name = "vexa-schema"
-version = "1.16.5"
+version = "1.17.0"
 dependencies = [
  "cvss",
  "ed25519-dalek",
@@ -2782,7 +2782,7 @@ dependencies = [
 
 [[package]]
 name = "vexa-secrets"
-version = "1.16.5"
+version = "1.17.0"
 dependencies = [
  "aho-corasick",
  "regex",
